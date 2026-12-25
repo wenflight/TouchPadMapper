@@ -149,6 +149,7 @@ enum class GamepadKey(val evdevCode: Int, val label: String) {
     NONE(0, "未绑定");
 
     companion object {
+        const val DISPLAY_ID_AUTO_EXTERNAL = -1
         fun fromEvdevCode(code: Int): GamepadKey? = entries.firstOrNull { it.evdevCode == code }
         fun bindableKeys(): List<GamepadKey> = entries.filter { it != NONE }
     }
@@ -301,7 +302,9 @@ data class MappingProfile(
     var tuningPreset: ControllerTuningPreset? = ControllerTuningPreset.AUTO,
     var autoHideSeconds: Int = 5,
     var miniBadgeAlpha: Float = 0.65f,
-    var mouseAimToggleKeyCode: Int = InputKeyRegistry.KEY_GRAVE
+    var mouseAimToggleKeyCode: Int = InputKeyRegistry.KEY_GRAVE,
+    /** 0 = 主屏/镜像投屏, -1 = 自动优先外接扩展屏, >0 = 指定副屏 displayId */
+    var targetDisplayId: Int = 0
 ) {
     fun resolvedIconStyle(): IconStyle = iconStyle ?: IconStyle.XBOX
     fun resolvedDisplayMode(): OverlayDisplayMode = displayMode ?: OverlayDisplayMode.MINI_BADGE
@@ -310,6 +313,7 @@ data class MappingProfile(
     fun resolvedMiniBadgeAlpha(): Float = if (miniBadgeAlpha in 0.15f..1.0f) miniBadgeAlpha else 0.65f
     fun resolvedMouseAimToggleKey(): Int =
         if (mouseAimToggleKeyCode != 0) mouseAimToggleKeyCode else InputKeyRegistry.KEY_GRAVE
+    fun resolvedTargetDisplayId(): Int = if (targetDisplayId >= -1) targetDisplayId else 0
 
     companion object {
         fun createDefault3DActionPreset(name: String = "3D 手柄动作预设"): MappingProfile {

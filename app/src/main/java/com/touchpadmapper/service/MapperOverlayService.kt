@@ -17,7 +17,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.util.DisplayMetrics
+import android.hardware.display.DisplayManager
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -50,9 +51,33 @@ import kotlin.math.abs
 
 class MapperOverlayService : Service() {
 
+    private lateinit var displayManager: DisplayManager
     private lateinit var windowManager: WindowManager
+    private lateinit var overlayContext: Context
     private lateinit var repository: ProfileRepository
     private lateinit var activeProfile: MappingProfile
+
+    private var activeDisplayId: Int = Display.DEFAULT_DISPLAY
+    private var overlayAttachedToTarget: Boolean = true
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {
+            mainHandler.post { handleDisplayTopologyChanged("检测到新屏幕 [ID:$displayId]") }
+        }
+
+        override fun onDisplayRemoved(displayId: Int) {
+            mainHandler.post { handleDisplayTopologyChanged("屏幕 [ID:$displayId] 已断开") }
+        }
+
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == activeDisplayId) {
+                mainHandler.post {
+                    syncConfigToShizuku()
+                    canvasView?.invalidate()
+                }
+            }
+        }
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val autoHideRunnable = Runnable {
@@ -79,13 +104,15 @@ class MapperOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        overlayContext = this
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         repository = ProfileRepository(this)
         activeProfile = repository.getActiveProfile()
 
+        displayManager.registerDisplayListener(displayListener, mainHandler)
+        attachOverlaysForTargetDisplay()
         startForeground(NOTIF_ID, buildNotification())
-        setupOverlayCanvas()
-        setupFloatingBubble()
         startShizukuCapture()
         applyPlayModeVisuals()
     }
@@ -96,11 +123,17 @@ class MapperOverlayService : Service() {
             return START_NOT_STICKY
         }
         activeProfile = repository.getActiveProfile()
-        applyProfileToCanvas()
-        syncConfigToShizuku()
+        val desiredDisplay = DisplayTargetHelper.resolveTargetDisplay(this, activeProfile.resolvedTargetDisplayId())
+        if (desiredDisplay.displayId != activeDisplayId) {
+            reattachOverlaysForCurrentTarget()
+        } else {
+            applyProfileToCanvas()
+            syncConfigToShizuku()
+        }
         if (!isEditMode) {
             applyPlayModeVisuals()
         }
+        updateNotification()
         return START_STICKY
     }
 
@@ -114,10 +147,75 @@ class MapperOverlayService : Service() {
         super.onDestroy()
         cancelAutoHide()
         try {
+            displayManager.unregisterDisplayListener(displayListener)
+        } catch (_: Throwable) {
+        }
+        try {
             ShizukuBridge.injector?.stopCapture()
         } catch (_: Throwable) {
         }
         removeOverlayViews()
+    }
+
+    private fun handleDisplayTopologyChanged(reason: String) {
+        val resolved = DisplayTargetHelper.resolveTargetDisplay(this, activeProfile.resolvedTargetDisplayId())
+        if (resolved.displayId != activeDisplayId) {
+            Toast.makeText(
+                this,
+                "$reason，已切换目标屏幕为 ${DisplayTargetHelper.formatShortDisplayLabel(resolved)}",
+                Toast.LENGTH_SHORT
+            ).show()
+            reattachOverlaysForCurrentTarget()
+        } else {
+            syncConfigToShizuku()
+        }
+    }
+
+    private fun attachOverlaysForTargetDisplay() {
+        val targetDisplay = DisplayTargetHelper.resolveTargetDisplay(this, activeProfile.resolvedTargetDisplayId())
+        activeDisplayId = targetDisplay.displayId
+        val (dispCtx, dispWm) = DisplayTargetHelper.createDisplayWindowManager(this, targetDisplay)
+        overlayContext = dispCtx
+        windowManager = dispWm
+        overlayAttachedToTarget = true
+
+        try {
+            setupOverlayCanvas()
+            setupFloatingBubble()
+        } catch (t: Throwable) {
+            removeOverlayViews()
+            overlayContext = this
+            windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            overlayAttachedToTarget = false
+            setupOverlayCanvas()
+            setupFloatingBubble()
+            if (activeDisplayId != Display.DEFAULT_DISPLAY) {
+                Toast.makeText(
+                    this,
+                    "副屏暂不支持悬浮窗，控制球保留在主屏，触控仍注入副屏 [ID:$activeDisplayId]",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun reattachOverlaysForCurrentTarget() {
+        val wasEditMode = isEditMode
+        isEditMode = false
+        removeOverlayViews()
+        attachOverlaysForTargetDisplay()
+        syncConfigToShizuku()
+        updateNotification()
+        if (wasEditMode) {
+            toggleEditMode()
+        } else {
+            applyPlayModeVisuals()
+        }
+    }
+
+    private fun updateNotification() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIF_ID, buildNotification())
     }
 
     private fun buildNotification(): Notification {
@@ -145,8 +243,8 @@ class MapperOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("触控映射运行中（120Hz）")
-            .setContentText("点悬浮球编辑 · 长按悬浮球临时查看位置")
+            .setContentTitle("触控映射运行中 · 目标屏幕 ID:$activeDisplayId")
+            .setContentText("120Hz 注入 · 点悬浮球编辑/切屏 · 长按临时查看位置")
             .setContentIntent(openIntent)
             .addAction(0, "停止", stopIntent)
             .setOngoing(true)
@@ -155,7 +253,7 @@ class MapperOverlayService : Service() {
 
     private fun setupOverlayCanvas() {
         val view = OverlayEditorView(
-            context = this,
+            context = overlayContext,
             onNodeTapped = { node -> showNodeConfigDialog(node) },
             onNodesMoved = {
                 repository.saveProfile(activeProfile)
@@ -199,7 +297,7 @@ class MapperOverlayService : Service() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun setupFloatingBubble() {
-        val bubble = TextView(this).apply {
+        val bubble = TextView(overlayContext).apply {
             text = "🎮"
             textSize = 18f
             gravity = Gravity.CENTER
@@ -210,7 +308,7 @@ class MapperOverlayService : Service() {
                 setStroke(3, Color.argb(220, 56, 189, 248))
             }
         }
-        val sizePx = (44 * resources.displayMetrics.density).toInt()
+        val sizePx = (44 * overlayContext.resources.displayMetrics.density).toInt()
         val params = WindowManager.LayoutParams(
             sizePx,
             sizePx,
@@ -359,7 +457,7 @@ class MapperOverlayService : Service() {
 
     private fun showEditorToolbar() {
         if (toolbarContainer != null) return
-        val bar = LinearLayout(this).apply {
+        val bar = LinearLayout(overlayContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(12, 8, 12, 8)
@@ -371,7 +469,7 @@ class MapperOverlayService : Service() {
         }
 
         fun addBarButton(label: String, textColor: Int = Color.WHITE, onClick: () -> Unit) {
-            val btn = Button(this).apply {
+            val btn = Button(overlayContext).apply {
                 text = label
                 textSize = 12f
                 isAllCaps = false
@@ -424,6 +522,9 @@ class MapperOverlayService : Service() {
                 Toast.makeText(this, "已存在右视角/鼠标节点，可直接拖动或点按设置", Toast.LENGTH_SHORT).show()
             }
         }
+        addBarButton("目标屏幕", Color.rgb(250, 204, 21)) {
+            showTargetDisplayDialog()
+        }
         addBarButton("手感/外观", Color.rgb(125, 211, 252)) {
             showAppearanceDialog()
         }
@@ -434,7 +535,7 @@ class MapperOverlayService : Service() {
             stopSelf()
         }
 
-        val scroll = HorizontalScrollView(this).apply {
+        val scroll = HorizontalScrollView(overlayContext).apply {
             isHorizontalScrollBarEnabled = false
             addView(bar)
         }
@@ -922,17 +1023,36 @@ class MapperOverlayService : Service() {
         canvasView?.invalidate()
     }
 
-    private fun getScreenDimensions(): Pair<Int, Int> {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = windowManager.currentWindowMetrics.bounds
-            bounds.width() to bounds.height()
-        } else {
-            @Suppress("DEPRECATION")
-            val dm = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay.getRealMetrics(dm)
-            dm.widthPixels to dm.heightPixels
-        }
+    private fun showTargetDisplayDialog() {
+        val options = DisplayTargetHelper.listDisplayOptions(this)
+        val labels = options.map { it.label }.toTypedArray()
+        val currentCfg = activeProfile.resolvedTargetDisplayId()
+        val checkedIdx = options.indexOfFirst { it.displayId == currentCfg }.coerceAtLeast(0)
+        var chosenIdx = checkedIdx
+
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("选择触控注入目标屏幕（当前活跃 ID:$activeDisplayId）")
+            .setSingleChoiceItems(labels, checkedIdx) { _, which ->
+                chosenIdx = which
+            }
+            .setPositiveButton("切换并应用") { _, _ ->
+                val selected = options[chosenIdx]
+                activeProfile.targetDisplayId = selected.displayId
+                repository.saveProfile(activeProfile)
+                reattachOverlaysForCurrentTarget()
+                Toast.makeText(this, "已切换：${selected.label}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
+            .create()
+        dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        dialog.show()
+    }
+
+    private fun getTargetDisplayAndSize(): Triple<Int, Int, Int> {
+        val targetDisplay = DisplayTargetHelper.resolveTargetDisplay(this, activeProfile.resolvedTargetDisplayId())
+        activeDisplayId = targetDisplay.displayId
+        val (w, h) = DisplayTargetHelper.getDisplayDimensions(this, targetDisplay)
+        return Triple(targetDisplay.displayId, w, h)
     }
 
     private fun startShizukuCapture() {
@@ -941,13 +1061,14 @@ class MapperOverlayService : Service() {
             Toast.makeText(this, "Shizuku 注入服务未连接，请先授权", Toast.LENGTH_LONG).show()
             return
         }
-        val (w, h) = getScreenDimensions()
+        val (dispId, w, h) = getTargetDisplayAndSize()
         val json = repository.toJson(activeProfile)
         try {
-            val ok = injector.startCapture(json, w, h)
+            val ok = injector.startCapture(json, w, h, dispId)
+            val dispHint = if (dispId == Display.DEFAULT_DISPLAY) "主屏" else "副屏 ID:$dispId"
             Toast.makeText(
                 this,
-                if (ok) "120Hz 映射已启动（已启用手柄自动调校）" else "启动失败，请检查 Shizuku 状态",
+                if (ok) "120Hz 映射已启动 → $dispHint (${w}×${h})" else "启动失败，请检查 Shizuku 状态",
                 Toast.LENGTH_SHORT
             ).show()
         } catch (t: Throwable) {
@@ -957,9 +1078,9 @@ class MapperOverlayService : Service() {
 
     private fun syncConfigToShizuku() {
         val injector = ShizukuBridge.injector ?: return
-        val (w, h) = getScreenDimensions()
+        val (dispId, w, h) = getTargetDisplayAndSize()
         try {
-            injector.updateConfig(repository.toJson(activeProfile), w, h)
+            injector.updateConfig(repository.toJson(activeProfile), w, h, dispId)
         } catch (_: Throwable) {
         }
     }

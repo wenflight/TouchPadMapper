@@ -22,8 +22,13 @@ class MultiTouchEngine {
     private val usedIds = BooleanArray(MAX_POINTERS)
     private var downTime: Long = 0L
 
+    @Volatile
+    var targetDisplayId: Int = 0
+        private set
+
     private var injectorInstance: Any? = null
     private var injectMethod: Method? = null
+    private var setDisplayIdMethod: Method? = null
 
     init {
         initInjector()
@@ -31,6 +36,16 @@ class MultiTouchEngine {
 
     @SuppressLint("PrivateApi")
     private fun initInjector() {
+        try {
+            setDisplayIdMethod = InputEvent::class.java.getMethod(
+                "setDisplayId",
+                Int::class.javaPrimitiveType
+            )
+            Log.i(TAG, "Bound InputEvent.setDisplayId(int)")
+        } catch (t: Throwable) {
+            Log.w(TAG, "InputEvent.setDisplayId unavailable: ${t.message}")
+        }
+
         val candidateClasses = listOf(
             "android.hardware.input.InputManagerGlobal",
             "android.hardware.input.InputManager"
@@ -56,6 +71,17 @@ class MultiTouchEngine {
             }
         }
         Log.e(TAG, "Failed to bind InputManager injectInputEvent")
+    }
+
+    fun setDisplayId(displayId: Int) {
+        val normalized = displayId.coerceAtLeast(0)
+        synchronized(lock) {
+            if (targetDisplayId != normalized) {
+                releaseAllLocked()
+                targetDisplayId = normalized
+                Log.i(TAG, "Target displayId switched to $normalized")
+            }
+        }
     }
 
     private fun allocatePointerId(): Int {
@@ -114,28 +140,36 @@ class MultiTouchEngine {
 
     fun pointerUp(slotKey: String) {
         synchronized(lock) {
-            val index = activePointers.indexOfFirst { it.slotKey == slotKey }
-            if (index < 0) return
-
-            val pointer = activePointers[index]
-            val action = if (activePointers.size == 1) {
-                MotionEvent.ACTION_UP
-            } else {
-                MotionEvent.ACTION_POINTER_UP or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
-            }
-            dispatchLocked(action)
-
-            activePointers.removeAt(index)
-            releasePointerId(pointer.pointerId)
+            pointerUpLocked(slotKey)
         }
+    }
+
+    private fun pointerUpLocked(slotKey: String) {
+        val index = activePointers.indexOfFirst { it.slotKey == slotKey }
+        if (index < 0) return
+
+        val pointer = activePointers[index]
+        val action = if (activePointers.size == 1) {
+            MotionEvent.ACTION_UP
+        } else {
+            MotionEvent.ACTION_POINTER_UP or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+        }
+        dispatchLocked(action)
+
+        activePointers.removeAt(index)
+        releasePointerId(pointer.pointerId)
     }
 
     fun releaseAll() {
         synchronized(lock) {
-            while (activePointers.isNotEmpty()) {
-                val lastKey = activePointers.last().slotKey
-                pointerUp(lastKey)
-            }
+            releaseAllLocked()
+        }
+    }
+
+    private fun releaseAllLocked() {
+        while (activePointers.isNotEmpty()) {
+            val lastKey = activePointers.last().slotKey
+            pointerUpLocked(lastKey)
         }
     }
 
@@ -183,9 +217,13 @@ class MultiTouchEngine {
             0
         )
         try {
+            val dispId = targetDisplayId
+            if (dispId > 0) {
+                setDisplayIdMethod?.invoke(event, dispId)
+            }
             method.invoke(instance, event, INJECT_INPUT_EVENT_MODE_ASYNC)
         } catch (t: Throwable) {
-            Log.e(TAG, "injectInputEvent failed: ${t.message}")
+            Log.e(TAG, "injectInputEvent(displayId=$targetDisplayId) failed: ${t.message}")
         } finally {
             event.recycle()
         }

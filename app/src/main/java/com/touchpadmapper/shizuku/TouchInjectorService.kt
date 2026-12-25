@@ -22,9 +22,15 @@ class TouchInjectorService : ITouchInjector.Stub() {
         exitProcess(0)
     }
 
-    override fun startCapture(configJson: String, screenWidth: Int, screenHeight: Int): Boolean {
+    override fun startCapture(
+        configJson: String,
+        screenWidth: Int,
+        screenHeight: Int,
+        displayId: Int
+    ): Boolean {
         val profile = parseProfile(configJson) ?: return false
         stopCapture()
+        touchEngine.setDisplayId(displayId)
         mappingEngine.configure(profile, screenWidth, screenHeight)
         mappingEngine.startLoop()
         val ok = evdevReader.start()
@@ -32,12 +38,18 @@ class TouchInjectorService : ITouchInjector.Stub() {
         if (!ok) {
             mappingEngine.stopLoop()
         }
-        Log.i(TAG, "startCapture($screenWidth x $screenHeight) -> $ok")
+        Log.i(TAG, "startCapture($screenWidth x $screenHeight, displayId=$displayId) -> $ok")
         return ok
     }
 
-    override fun updateConfig(configJson: String, screenWidth: Int, screenHeight: Int) {
+    override fun updateConfig(
+        configJson: String,
+        screenWidth: Int,
+        screenHeight: Int,
+        displayId: Int
+    ) {
         val profile = parseProfile(configJson) ?: return
+        touchEngine.setDisplayId(displayId)
         mappingEngine.configure(profile, screenWidth, screenHeight)
     }
 

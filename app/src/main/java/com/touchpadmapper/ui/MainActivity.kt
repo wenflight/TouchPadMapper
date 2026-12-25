@@ -2,7 +2,9 @@ package com.touchpadmapper.ui
 
 import android.Manifest
 import android.content.Intent
+import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -23,6 +25,8 @@ import com.touchpadmapper.model.ControllerTuningPreset
 import com.touchpadmapper.model.IconStyle
 import com.touchpadmapper.model.MappingProfile
 import com.touchpadmapper.model.OverlayDisplayMode
+import com.touchpadmapper.service.DisplayOption
+import com.touchpadmapper.service.DisplayTargetHelper
 import com.touchpadmapper.service.MapperOverlayService
 import com.touchpadmapper.shizuku.ShizukuBridge
 import rikka.shizuku.Shizuku
@@ -32,7 +36,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var repository: ProfileRepository
     private var profiles: MutableList<MappingProfile> = mutableListOf()
+    private var displayOptions: List<DisplayOption> = emptyList()
     private var suppressSpinnerCallbacks = false
+    private lateinit var displayManager: DisplayManager
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = runOnUiThread { refreshDisplaySpinner() }
+        override fun onDisplayRemoved(displayId: Int) = runOnUiThread { refreshDisplaySpinner() }
+        override fun onDisplayChanged(displayId: Int) = runOnUiThread { refreshDisplaySpinner() }
+    }
 
     private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
         if (grantResult == PackageManager.PERMISSION_GRANTED) {
@@ -62,6 +74,8 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         repository = ProfileRepository(this)
+        displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        displayManager.registerDisplayListener(displayListener, null)
         requestNotificationPermissionIfNeeded()
 
         Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
@@ -89,6 +103,7 @@ class MainActivity : AppCompatActivity() {
         Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
         Shizuku.removeBinderDeadListener(binderDeadListener)
+        try { displayManager.unregisterDisplayListener(displayListener) } catch (_: Throwable) {}
         ShizukuBridge.removeConnectionListener(connectionListener)
     }
 
@@ -113,7 +128,18 @@ class MainActivity : AppCompatActivity() {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (suppressSpinnerCallbacks || position !in profiles.indices) return
                 repository.setActiveProfileId(profiles[position].id)
-                syncAppearanceUiFromActive()
+                refreshDisplaySpinner()
+        syncAppearanceUiFromActive()
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        binding.spinnerTargetDisplay.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (suppressSpinnerCallbacks || position !in displayOptions.indices) return
+                val active = repository.getActiveProfile()
+                active.targetDisplayId = displayOptions[position].displayId
+                repository.saveProfile(active)
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
@@ -188,6 +214,11 @@ class MainActivity : AppCompatActivity() {
             } else {
                 Toast.makeText(this, "悬浮窗权限已授予", Toast.LENGTH_SHORT).show()
             }
+        }
+
+        binding.btnRefreshDisplays.setOnClickListener {
+            refreshDisplaySpinner()
+            Toast.makeText(this, "已刷新屏幕列表（共 ${displayOptions.size - 1} 块屏幕）", Toast.LENGTH_SHORT).show()
         }
 
         binding.btnDetectGamepad.setOnClickListener {
@@ -299,9 +330,27 @@ class MainActivity : AppCompatActivity() {
         syncAppearanceUiFromActive()
     }
 
+    private fun refreshDisplaySpinner() {
+        suppressSpinnerCallbacks = true
+        displayOptions = DisplayTargetHelper.listDisplayOptions(this)
+        binding.spinnerTargetDisplay.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            displayOptions.map { it.label }
+        )
+        val active = repository.getActiveProfile()
+        val idx = displayOptions.indexOfFirst { it.displayId == active.resolvedTargetDisplayId() }.coerceAtLeast(0)
+        binding.spinnerTargetDisplay.setSelection(idx)
+        suppressSpinnerCallbacks = false
+    }
+
     private fun syncAppearanceUiFromActive() {
         suppressSpinnerCallbacks = true
         val active = repository.getActiveProfile()
+        val dispIdx = displayOptions.indexOfFirst { it.displayId == active.resolvedTargetDisplayId() }
+        if (dispIdx >= 0) {
+            binding.spinnerTargetDisplay.setSelection(dispIdx)
+        }
         binding.spinnerTuningPreset.setSelection(active.resolvedTuningPreset().ordinal)
         binding.spinnerIconStyle.setSelection(active.resolvedIconStyle().ordinal)
         binding.spinnerDisplayMode.setSelection(active.resolvedDisplayMode().ordinal)
