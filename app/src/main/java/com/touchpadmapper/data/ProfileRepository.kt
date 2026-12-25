@@ -14,7 +14,10 @@ class ProfileRepository(context: Context) {
     fun loadProfiles(): MutableList<MappingProfile> {
         val raw = prefs.getString(KEY_PROFILES, null)
         if (raw.isNullOrBlank()) {
-            val defaults = mutableListOf(MappingProfile.createDefault3DActionPreset())
+            val defaults = mutableListOf(
+                MappingProfile.createDefault3DActionPreset(),
+                MappingProfile.createDefaultKeyboardMousePreset()
+            )
             saveProfiles(defaults)
             setActiveProfileId(defaults.first().id)
             return defaults
@@ -30,7 +33,10 @@ class ProfileRepository(context: Context) {
             }
             list
         } catch (_: Exception) {
-            val defaults = mutableListOf(MappingProfile.createDefault3DActionPreset())
+            val defaults = mutableListOf(
+                MappingProfile.createDefault3DActionPreset(),
+                MappingProfile.createDefaultKeyboardMousePreset()
+            )
             saveProfiles(defaults)
             setActiveProfileId(defaults.first().id)
             defaults
@@ -74,14 +80,6 @@ class ProfileRepository(context: Context) {
     }
 
     fun toJson(profile: MappingProfile): String = gson.toJson(profile)
-
-    fun fromJson(json: String): MappingProfile? {
-        return try {
-            gson.fromJson(json, MappingProfile::class.java)
-        } catch (_: Exception) {
-            null
-        }
-    }
 
     companion object {
         private const val PREFS_NAME = "touchpad_mapper_profiles"

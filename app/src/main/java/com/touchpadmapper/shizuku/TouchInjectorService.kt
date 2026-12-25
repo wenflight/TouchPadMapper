@@ -49,16 +49,30 @@ class TouchInjectorService : ITouchInjector.Stub() {
 
     override fun isCapturing(): Boolean = capturing
 
-    override fun listGamepadDevices(): String {
-        val devices = evdevReader.discoverGamepads()
-        if (devices.isEmpty()) return "未检测到已连接的物理手柄"
-        return devices.joinToString("\n") { "${it.name} (${it.path})" }
+    override fun listInputDevices(): String {
+        val devices = evdevReader.discoverInputDevices()
+        if (devices.isEmpty()) return "未检测到已连接的手柄、键盘或鼠标（支持热插拔自动识别）"
+        return devices.joinToString("\n") { dev ->
+            val tags = dev.kinds.joinToString("/") { it.label }
+            val axisHint = if (InputDeviceKind.GAMEPAD in dev.kinds) {
+                if (dev.hasRxRy) " · XInput轴" else " · HID/蓝牙轴"
+            } else ""
+            "[$tags] ${dev.name}$axisHint"
+        }
     }
 
-    override fun injectTestTap(x: Float, y: Float) {
-        touchEngine.pointerDown("test_tap", x, y)
-        Thread.sleep(60)
-        touchEngine.pointerUp("test_tap")
+    override fun startKeyRecord() {
+        mappingEngine.startKeyRecord()
+    }
+
+    override fun pollRecordedKey(): Int {
+        return mappingEngine.pollRecordedKey()
+    }
+
+    override fun isMouseAimLocked(): Boolean = mappingEngine.mouseAimLocked
+
+    override fun setMouseAimLocked(locked: Boolean) {
+        mappingEngine.mouseAimLocked = locked
     }
 
     private fun parseProfile(json: String): MappingProfile? {

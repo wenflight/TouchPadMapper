@@ -25,8 +25,8 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:layout_marginBottom="16dp"
-            android:text="基于 Shizuku 的免 Root 多点触控手柄映射工具"
-            android:textSize="14sp"
+            android:text="120Hz 免 Root 手柄 / 键鼠触控映射（小鸡 X5 Lite &amp; 小米蓝牙优化）"
+            android:textSize="13sp"
             android:textColor="@color/text_secondary" />
 
         <com.google.android.material.card.MaterialCardView
@@ -107,7 +107,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="2. 已连接手柄"
+                    android:text="2. 已连接外设（手柄 / 键盘 / 鼠标）"
                     android:textStyle="bold"
                     android:textSize="16sp"
                     android:textColor="@color/text_primary" />
@@ -126,7 +126,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:text="刷新手柄列表" />
+                    android:text="刷新外设列表" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -146,7 +146,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="3. 键位配置与悬浮窗外观"
+                    android:text="3. 键位配置、手感调校与外观"
                     android:textStyle="bold"
                     android:textSize="16sp"
                     android:textColor="@color/text_primary" />
@@ -162,13 +162,26 @@
                     style="@style/Widget.Material3.Button.TextButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="+ 新建 3D 动作配置" />
+                    android:text="+ 新建配置（手柄 / 键鼠预设）" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="按键图标风格（Xbox / PS / Switch）"
+                    android:text="手柄手感调校方案"
+                    android:textSize="13sp"
+                    android:textColor="@color/text_secondary" />
+
+                <Spinner
+                    android:id="@+id/spinnerTuningPreset"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="手柄按键图标风格（Xbox / PS / Switch）"
                     android:textSize="13sp"
                     android:textColor="@color/text_secondary" />
 

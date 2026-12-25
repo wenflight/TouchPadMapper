@@ -6,6 +6,9 @@ interface ITouchInjector {
     void updateConfig(String configJson, int screenWidth, int screenHeight);
     void stopCapture();
     boolean isCapturing();
-    String listGamepadDevices();
-    void injectTestTap(float x, float y);
+    String listInputDevices();
+    void startKeyRecord();
+    int pollRecordedKey();
+    boolean isMouseAimLocked();
+    void setMouseAimLocked(boolean locked);
 }

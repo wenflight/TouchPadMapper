@@ -10,17 +10,12 @@ import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
 import com.touchpadmapper.model.IconStyle
+import com.touchpadmapper.model.InputKeyRegistry
 import com.touchpadmapper.model.MappingNode
 import com.touchpadmapper.model.MappingType
 import kotlin.math.hypot
 import kotlin.math.min
 
-/**
- * Fullscreen transparent overlay canvas supporting:
- * - Full Edit Mode: drag nodes freely, tap to configure, drag into bottom red trash zone to delete
- * - Mini-Badge Mode: compact unobtrusive Xbox/PS/Switch button icons so users can verify alignment in-game
- * - Standard / Auto-Hide Preview Mode: semi-transparent full indicators
- */
 class OverlayEditorView(
     context: Context,
     private val onNodeTapped: (MappingNode) -> Unit,
@@ -66,6 +61,7 @@ class OverlayEditorView(
 
     private val density = resources.displayMetrics.density
     private val trashRect = RectF()
+    private val keycapRect = RectF()
 
     private val bgDimPaint = Paint().apply {
         color = Color.argb(85, 0, 0, 0)
@@ -77,7 +73,7 @@ class OverlayEditorView(
     }
 
     private val darkCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(200, 15, 23, 42)
+        color = Color.argb(205, 15, 23, 42)
         style = Paint.Style.FILL
     }
 
@@ -155,33 +151,46 @@ class OverlayEditorView(
         alphaScale: Float,
         highlighted: Boolean
     ) {
-        val label = iconStyle.labelFor(node.key)
-        val accent = iconStyle.accentColorFor(node.key)
+        val code = node.resolvedKeyCode()
+        val label = InputKeyRegistry.labelFor(code, iconStyle)
+        val accent = InputKeyRegistry.accentColorFor(code, iconStyle)
+        val isKeycap = InputKeyRegistry.isKeyboardOrMouseCode(code)
         val radius = if (isMini) 14f * density else 24f * density
 
-        // Center alignment dot in mini mode so user sees the exact touch pixel
         if (isMini) {
             darkCorePaint.alpha = (210 * alphaScale).toInt()
-            canvas.drawCircle(cx, cy, radius, darkCorePaint)
-
             strokePaint.color = accent
             strokePaint.strokeWidth = 2f * density
             strokePaint.alpha = (240 * alphaScale).toInt()
-            canvas.drawCircle(cx, cy, radius, strokePaint)
 
-            textPaint.color = if (iconStyle == IconStyle.PLAYSTATION) accent else Color.WHITE
+            if (isKeycap) {
+                keycapRect.set(cx - radius, cy - radius * 0.85f, cx + radius, cy + radius * 0.85f)
+                canvas.drawRoundRect(keycapRect, 6f * density, 6f * density, darkCorePaint)
+                canvas.drawRoundRect(keycapRect, 6f * density, 6f * density, strokePaint)
+            } else {
+                canvas.drawCircle(cx, cy, radius, darkCorePaint)
+                canvas.drawCircle(cx, cy, radius, strokePaint)
+            }
+
+            textPaint.color = if (!isKeycap && iconStyle == IconStyle.PLAYSTATION) accent else Color.WHITE
             textPaint.textSize = (if (label.length > 2) 8.5f else 11f) * density
             textPaint.alpha = (255 * alphaScale).toInt()
             drawCenteredText(canvas, label, cx, cy, textPaint)
         } else {
             fillPaint.color = accent
             fillPaint.alpha = ((if (highlighted) 220 else 165) * alphaScale).toInt()
-            canvas.drawCircle(cx, cy, radius, fillPaint)
-
             strokePaint.color = if (highlighted) Color.YELLOW else Color.WHITE
             strokePaint.strokeWidth = (if (highlighted) 3f else 2f) * density
             strokePaint.alpha = (240 * alphaScale).toInt()
-            canvas.drawCircle(cx, cy, radius, strokePaint)
+
+            if (isKeycap) {
+                keycapRect.set(cx - radius, cy - radius * 0.82f, cx + radius, cy + radius * 0.82f)
+                canvas.drawRoundRect(keycapRect, 8f * density, 8f * density, fillPaint)
+                canvas.drawRoundRect(keycapRect, 8f * density, 8f * density, strokePaint)
+            } else {
+                canvas.drawCircle(cx, cy, radius, fillPaint)
+                canvas.drawCircle(cx, cy, radius, strokePaint)
+            }
 
             textPaint.color = Color.WHITE
             textPaint.textSize = (if (label.length > 2) 11f else 15f) * density
@@ -201,10 +210,9 @@ class OverlayEditorView(
         highlighted: Boolean
     ) {
         val outerR = (node.normRadius * minDim).coerceAtLeast(36f * density)
-        val label = iconStyle.leftStickLabel()
+        val label = if (node.enableWasd && !isMini) "${iconStyle.leftStickLabel()}/WASD" else iconStyle.leftStickLabel()
 
         if (isMini) {
-            // Subtle thin range ring + compact center badge
             dashedStrokePaint.color = Color.rgb(74, 222, 128)
             dashedStrokePaint.alpha = (110 * alphaScale).toInt()
             canvas.drawCircle(cx, cy, outerR, dashedStrokePaint)
@@ -233,7 +241,7 @@ class OverlayEditorView(
             canvas.drawCircle(cx, cy, 16f * density, strokePaint)
 
             textPaint.color = Color.WHITE
-            textPaint.textSize = 13f * density
+            textPaint.textSize = 12f * density
             textPaint.alpha = (255 * alphaScale).toInt()
             drawCenteredText(canvas, label, cx, cy, textPaint)
         }
@@ -284,9 +292,9 @@ class OverlayEditorView(
             canvas.drawCircle(cx, cy, outerR, dashedStrokePaint)
 
             textPaint.color = Color.WHITE
-            textPaint.textSize = 13f * density
+            textPaint.textSize = 12f * density
             textPaint.alpha = (255 * alphaScale).toInt()
-            drawCenteredText(canvas, "$label 视角", cx, cy, textPaint)
+            drawCenteredText(canvas, "$label / 鼠标视角", cx, cy, textPaint)
         }
     }
 

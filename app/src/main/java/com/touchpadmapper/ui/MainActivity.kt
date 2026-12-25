@@ -19,6 +19,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.touchpadmapper.data.ProfileRepository
 import com.touchpadmapper.databinding.ActivityMainBinding
+import com.touchpadmapper.model.ControllerTuningPreset
 import com.touchpadmapper.model.IconStyle
 import com.touchpadmapper.model.MappingProfile
 import com.touchpadmapper.model.OverlayDisplayMode
@@ -92,6 +93,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupAppearanceSpinners() {
+        binding.spinnerTuningPreset.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            ControllerTuningPreset.entries.map { it.displayName }
+        )
         binding.spinnerIconStyle.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
@@ -108,6 +114,16 @@ class MainActivity : AppCompatActivity() {
                 if (suppressSpinnerCallbacks || position !in profiles.indices) return
                 repository.setActiveProfileId(profiles[position].id)
                 syncAppearanceUiFromActive()
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        binding.spinnerTuningPreset.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (suppressSpinnerCallbacks) return
+                val active = repository.getActiveProfile()
+                active.tuningPreset = ControllerTuningPreset.entries[position]
+                repository.saveProfile(active)
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
@@ -181,25 +197,38 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             try {
-                binding.tvGamepadStatus.text = injector.listGamepadDevices()
+                binding.tvGamepadStatus.text = injector.listInputDevices()
             } catch (t: Throwable) {
                 binding.tvGamepadStatus.text = "检测失败：${t.message}"
             }
         }
 
         binding.btnNewProfile.setOnClickListener {
-            val input = EditText(this).apply { hint = "例如：原神 / 王者荣耀" }
+            val items = arrayOf("3D 手柄动作预设", "3D 键鼠动作预设（WASD + 鼠标视角）")
             AlertDialog.Builder(this)
-                .setTitle("新建游戏映射配置")
-                .setView(input)
-                .setPositiveButton("创建") { _, _ ->
-                    val name = input.text.toString().trim().ifEmpty { "新配置 ${profiles.size + 1}" }
-                    val profile = MappingProfile.createDefault3DActionPreset(name)
-                    repository.saveProfile(profile)
-                    repository.setActiveProfileId(profile.id)
-                    refreshProfilesUi()
+                .setTitle("选择新配置模板")
+                .setItems(items) { _, which ->
+                    val input = EditText(this).apply {
+                        hint = if (which == 0) "例如：原神（小鸡/小米手柄）" else "例如：原神（键鼠）"
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle("输入配置名称")
+                        .setView(input)
+                        .setPositiveButton("创建") { _, _ ->
+                            val fallback = if (which == 0) "手柄配置 ${profiles.size + 1}" else "键鼠配置 ${profiles.size + 1}"
+                            val name = input.text.toString().trim().ifEmpty { fallback }
+                            val profile = if (which == 0) {
+                                MappingProfile.createDefault3DActionPreset(name)
+                            } else {
+                                MappingProfile.createDefaultKeyboardMousePreset(name)
+                            }
+                            repository.saveProfile(profile)
+                            repository.setActiveProfileId(profile.id)
+                            refreshProfilesUi()
+                        }
+                        .setNegativeButton("取消", null)
+                        .show()
                 }
-                .setNegativeButton("取消", null)
                 .show()
         }
 
@@ -233,7 +262,7 @@ class MainActivity : AppCompatActivity() {
         val overlayGranted = Settings.canDrawOverlays(this)
 
         binding.tvShizukuStatus.text = when {
-            serviceConnected -> "Shizuku 状态：已授权并连接注入服务"
+            serviceConnected -> "Shizuku 状态：已授权并连接 120Hz 注入服务"
             shizukuGranted -> "Shizuku 状态：已授权，正在连接服务..."
             shizukuRunning -> "Shizuku 状态：运行中，待授权"
             else -> "Shizuku 状态：未运行（请先启动 Shizuku）"
@@ -247,8 +276,8 @@ class MainActivity : AppCompatActivity() {
 
         if (serviceConnected) {
             try {
-                binding.tvGamepadStatus.text = ShizukuBridge.injector?.listGamepadDevices()
-                    ?: "未检测到物理手柄"
+                binding.tvGamepadStatus.text = ShizukuBridge.injector?.listInputDevices()
+                    ?: "未检测到外设"
             } catch (_: Throwable) {
             }
         }
@@ -273,6 +302,7 @@ class MainActivity : AppCompatActivity() {
     private fun syncAppearanceUiFromActive() {
         suppressSpinnerCallbacks = true
         val active = repository.getActiveProfile()
+        binding.spinnerTuningPreset.setSelection(active.resolvedTuningPreset().ordinal)
         binding.spinnerIconStyle.setSelection(active.resolvedIconStyle().ordinal)
         binding.spinnerDisplayMode.setSelection(active.resolvedDisplayMode().ordinal)
         val sec = active.resolvedAutoHideSeconds()

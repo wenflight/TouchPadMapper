@@ -28,14 +28,17 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.touchpadmapper.R
 import com.touchpadmapper.data.ProfileRepository
+import com.touchpadmapper.model.ControllerTuningPreset
 import com.touchpadmapper.model.GamepadKey
 import com.touchpadmapper.model.IconStyle
+import com.touchpadmapper.model.InputKeyRegistry
 import com.touchpadmapper.model.MappingNode
 import com.touchpadmapper.model.MappingProfile
 import com.touchpadmapper.model.MappingType
@@ -123,7 +126,7 @@ class MapperOverlayService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(
                 channelId,
-                "手柄触控映射服务",
+                "手柄/键鼠触控映射服务",
                 NotificationManager.IMPORTANCE_LOW
             )
             nm.createNotificationChannel(ch)
@@ -142,8 +145,8 @@ class MapperOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("手柄映射运行中")
-            .setContentText("点按悬浮球编辑键位 · 长按悬浮球临时查看位置")
+            .setContentTitle("触控映射运行中（120Hz）")
+            .setContentText("点悬浮球编辑 · 长按悬浮球临时查看位置")
             .setContentIntent(openIntent)
             .addAction(0, "停止", stopIntent)
             .setOngoing(true)
@@ -274,7 +277,6 @@ class MapperOverlayService : Service() {
         windowManager.addView(bubble, params)
     }
 
-    /** Long-pressing the floating bubble peeks the mapping positions for 3 seconds. */
     private fun peekMappingOverlay() {
         val view = canvasView ?: return
         cancelAutoHide()
@@ -384,9 +386,11 @@ class MapperOverlayService : Service() {
         }
 
         addBarButton("+按键") {
+            val key = nextUnusedKey()
             val newNode = MappingNode(
                 type = MappingType.BUTTON,
-                key = nextUnusedKey(),
+                key = key,
+                keyCode = key.evdevCode,
                 normX = 0.5f,
                 normY = 0.5f
             )
@@ -396,19 +400,19 @@ class MapperOverlayService : Service() {
             canvasView?.invalidate()
             showNodeConfigDialog(newNode)
         }
-        addBarButton("+左摇杆") {
+        addBarButton("+左轮盘/WASD") {
             if (activeProfile.nodes.none { it.type == MappingType.LEFT_STICK }) {
                 activeProfile.nodes.add(
-                    MappingNode(type = MappingType.LEFT_STICK, normX = 0.2f, normY = 0.7f)
+                    MappingNode(type = MappingType.LEFT_STICK, normX = 0.2f, normY = 0.7f, enableWasd = true)
                 )
                 repository.saveProfile(activeProfile)
                 syncConfigToShizuku()
                 canvasView?.invalidate()
             } else {
-                Toast.makeText(this, "已存在左摇杆节点，可直接拖动调整", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已存在左摇杆/WASD 轮盘，可直接拖动或点按设置", Toast.LENGTH_SHORT).show()
             }
         }
-        addBarButton("+右视角") {
+        addBarButton("+右视角/鼠标") {
             if (activeProfile.nodes.none { it.type == MappingType.RIGHT_STICK_CAMERA }) {
                 activeProfile.nodes.add(
                     MappingNode(type = MappingType.RIGHT_STICK_CAMERA, normX = 0.65f, normY = 0.45f)
@@ -417,10 +421,10 @@ class MapperOverlayService : Service() {
                 syncConfigToShizuku()
                 canvasView?.invalidate()
             } else {
-                Toast.makeText(this, "已存在右视角节点，可直接拖动调整", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已存在右视角/鼠标节点，可直接拖动或点按设置", Toast.LENGTH_SHORT).show()
             }
         }
-        addBarButton("外观/隐藏", Color.rgb(125, 211, 252)) {
+        addBarButton("手感/外观", Color.rgb(125, 211, 252)) {
             showAppearanceDialog()
         }
         addBarButton("完成", Color.rgb(74, 222, 128)) {
@@ -459,35 +463,48 @@ class MapperOverlayService : Service() {
     private fun nextUnusedKey(): GamepadKey {
         val used = activeProfile.nodes
             .filter { it.type == MappingType.BUTTON }
-            .map { it.key }
+            .map { it.resolvedKeyCode() }
             .toSet()
-        return GamepadKey.bindableKeys().firstOrNull { it !in used } ?: GamepadKey.A
+        return GamepadKey.bindableKeys().firstOrNull { it.evdevCode !in used } ?: GamepadKey.A
     }
 
     private fun showAppearanceDialog() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(44, 24, 44, 12)
+            setPadding(44, 24, 44, 16)
         }
 
-        // 1. Icon Style (Xbox / PS / Switch)
+        // Controller feel tuning preset
         container.addView(TextView(this).apply {
-            text = "按键标志风格"
+            text = "手柄手感调校（死区 / 视角曲线 / 防抖）"
+            textSize = 14f
+        })
+        val tuningGroup = RadioGroup(this)
+        val tunings = ControllerTuningPreset.entries
+        tunings.forEachIndexed { idx, preset ->
+            tuningGroup.addView(RadioButton(this).apply {
+                id = 4000 + idx
+                text = preset.displayName
+                isChecked = preset == activeProfile.resolvedTuningPreset()
+            })
+        }
+        container.addView(tuningGroup)
+
+        container.addView(TextView(this).apply {
+            text = "\n按键标志风格"
             textSize = 14f
         })
         val styleGroup = RadioGroup(this)
         val styles = IconStyle.entries
         styles.forEachIndexed { idx, style ->
-            val rb = RadioButton(this).apply {
+            styleGroup.addView(RadioButton(this).apply {
                 id = 1000 + idx
                 text = style.displayName
                 isChecked = style == activeProfile.resolvedIconStyle()
-            }
-            styleGroup.addView(rb)
+            })
         }
         container.addView(styleGroup)
 
-        // 2. Display Mode (Mini-Badge / Auto-Hide / Always Show)
         container.addView(TextView(this).apply {
             text = "\n游玩时悬浮窗显示方式"
             textSize = 14f
@@ -495,16 +512,14 @@ class MapperOverlayService : Service() {
         val modeGroup = RadioGroup(this)
         val modes = OverlayDisplayMode.entries
         modes.forEachIndexed { idx, mode ->
-            val rb = RadioButton(this).apply {
+            modeGroup.addView(RadioButton(this).apply {
                 id = 2000 + idx
                 text = mode.displayName
                 isChecked = mode == activeProfile.resolvedDisplayMode()
-            }
-            modeGroup.addView(rb)
+            })
         }
         container.addView(modeGroup)
 
-        // 3. Auto-Hide Seconds (2..15s)
         var selectedSeconds = activeProfile.resolvedAutoHideSeconds()
         val secLabel = TextView(this).apply {
             text = "\n自动隐藏倒计时：${selectedSeconds} 秒"
@@ -524,7 +539,6 @@ class MapperOverlayService : Service() {
         container.addView(secLabel)
         container.addView(secSeek)
 
-        // 4. Mini-Badge Opacity (20%..100%)
         var selectedAlphaPct = (activeProfile.resolvedMiniBadgeAlpha() * 100).toInt()
         val alphaLabel = TextView(this).apply {
             text = "\n小图标/提示透明度：${selectedAlphaPct}%"
@@ -544,17 +558,38 @@ class MapperOverlayService : Service() {
         container.addView(alphaLabel)
         container.addView(alphaSeek)
 
+        container.addView(TextView(this).apply {
+            text = "\n鼠标视角切换快捷键（视角模式 / 指针模式）"
+            textSize = 14f
+        })
+        val toggleGroup = RadioGroup(this)
+        val toggleOptions = InputKeyRegistry.mouseAimToggleOptions
+        toggleOptions.forEachIndexed { idx, (code, label) ->
+            toggleGroup.addView(RadioButton(this).apply {
+                id = 3000 + idx
+                text = label
+                isChecked = code == activeProfile.resolvedMouseAimToggleKey()
+            })
+        }
+        container.addView(toggleGroup)
+
+        val scroll = ScrollView(this).apply { addView(container) }
         val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("悬浮窗外观与隐藏设置")
-            .setView(container)
+            .setTitle("手感调校与外观设置")
+            .setView(scroll)
             .setPositiveButton("应用并保存") { _, _ ->
+                val tuningIdx = (tuningGroup.checkedRadioButtonId - 4000).coerceIn(0, tunings.lastIndex)
                 val styleIdx = (styleGroup.checkedRadioButtonId - 1000).coerceIn(0, styles.lastIndex)
                 val modeIdx = (modeGroup.checkedRadioButtonId - 2000).coerceIn(0, modes.lastIndex)
+                val toggleIdx = (toggleGroup.checkedRadioButtonId - 3000).coerceIn(0, toggleOptions.lastIndex)
+                activeProfile.tuningPreset = tunings[tuningIdx]
                 activeProfile.iconStyle = styles[styleIdx]
                 activeProfile.displayMode = modes[modeIdx]
                 activeProfile.autoHideSeconds = selectedSeconds
                 activeProfile.miniBadgeAlpha = selectedAlphaPct / 100f
+                activeProfile.mouseAimToggleKeyCode = toggleOptions[toggleIdx].first
                 repository.saveProfile(activeProfile)
+                syncConfigToShizuku()
                 applyProfileToCanvas()
             }
             .setNegativeButton("取消", null)
@@ -574,16 +609,19 @@ class MapperOverlayService : Service() {
                     val styled = style.labelFor(k)
                     if (styled == k.label) styled else "$styled  (标准 ${k.label})"
                 }.toTypedArray()
-                val checked = keys.indexOf(node.key).coerceAtLeast(0)
-                builder.setTitle("绑定手柄按键（${style.displayName}）")
+                val currentCode = node.resolvedKeyCode()
+                val checked = keys.indexOfFirst { it.evdevCode == currentCode }
+                val currentLabel = InputKeyRegistry.labelFor(currentCode, style)
+
+                builder.setTitle("当前按键：$currentLabel")
                     .setSingleChoiceItems(labels, checked) { dialog, which ->
-                        val updated = node.copy(key = keys[which])
-                        val idx = activeProfile.nodes.indexOfFirst { it.id == node.id }
-                        if (idx >= 0) activeProfile.nodes[idx] = updated
-                        repository.saveProfile(activeProfile)
-                        syncConfigToShizuku()
-                        canvasView?.invalidate()
+                        val chosen = keys[which]
+                        val updated = node.copy(key = chosen, keyCode = chosen.evdevCode)
+                        replaceNode(updated)
                         dialog.dismiss()
+                    }
+                    .setPositiveButton("直录实体键(手柄/键盘/鼠标)") { _, _ ->
+                        showLiveKeyRecordDialog(node)
                     }
                     .setNegativeButton("删除节点") { _, _ ->
                         activeProfile.nodes.removeAll { it.id == node.id }
@@ -593,14 +631,14 @@ class MapperOverlayService : Service() {
                     }
                     .setNeutralButton("取消", null)
             }
-            MappingType.LEFT_STICK, MappingType.RIGHT_STICK_CAMERA -> {
+            MappingType.LEFT_STICK -> {
                 val container = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
-                    setPadding(48, 28, 48, 16)
+                    setPadding(48, 24, 48, 16)
                 }
 
                 val radiusLabel = TextView(this).apply {
-                    text = "轮盘/滑动半径：${(node.normRadius * 100).toInt()}%"
+                    text = "轮盘半径：${(node.normRadius * 100).toInt()}%"
                 }
                 val radiusSeek = SeekBar(this).apply {
                     max = 35
@@ -609,7 +647,7 @@ class MapperOverlayService : Service() {
                         override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                             val clamped = p.coerceAtLeast(8)
                             node.normRadius = clamped / 100f
-                            radiusLabel.text = "轮盘/滑动半径：$clamped%"
+                            radiusLabel.text = "轮盘半径：$clamped%"
                             canvasView?.invalidate()
                         }
                         override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -620,16 +658,16 @@ class MapperOverlayService : Service() {
                 container.addView(radiusSeek)
 
                 val dzLabel = TextView(this).apply {
-                    text = "\n摇杆死区：${(node.deadzone * 100).toInt()}%"
+                    text = "\n自定义死区（切到「手动自定义」生效）：${(node.deadzone * 100).toInt()}%"
                 }
                 val dzSeek = SeekBar(this).apply {
-                    max = 40
-                    progress = (node.deadzone * 100).toInt().coerceIn(5, 40)
+                    max = 30
+                    progress = (node.deadzone * 100).toInt().coerceIn(3, 30)
                     setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                         override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                            val clamped = p.coerceAtLeast(5)
+                            val clamped = p.coerceAtLeast(3)
                             node.deadzone = clamped / 100f
-                            dzLabel.text = "\n摇杆死区：$clamped%"
+                            dzLabel.text = "\n自定义死区（切到「手动自定义」生效）：$clamped%"
                         }
                         override fun onStartTrackingTouch(sb: SeekBar?) {}
                         override fun onStopTrackingTouch(sb: SeekBar?) {}
@@ -638,37 +676,181 @@ class MapperOverlayService : Service() {
                 container.addView(dzLabel)
                 container.addView(dzSeek)
 
-                if (node.type == MappingType.RIGHT_STICK_CAMERA) {
-                    val sensLabel = TextView(this).apply {
-                        text = "\n视角灵敏度：${node.sensitivity.toInt()}"
+                val wasdCheck = CheckBox(this).apply {
+                    text = "同时启用键盘 WASD 控制此轮盘"
+                    isChecked = node.enableWasd
+                    setOnCheckedChangeListener { _, checked -> node.enableWasd = checked }
+                }
+                container.addView(wasdCheck)
+
+                val walkLabel = TextView(this).apply {
+                    text = "\n按住 Alt 慢走推杆幅度：${(node.resolvedWalkScale() * 100).toInt()}%"
+                }
+                val walkSeek = SeekBar(this).apply {
+                    max = 80
+                    progress = (node.resolvedWalkScale() * 100).toInt().coerceIn(20, 80)
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                            val clamped = p.coerceAtLeast(20)
+                            node.walkScale = clamped / 100f
+                            walkLabel.text = "\n按住 Alt 慢走推杆幅度：$clamped%"
+                        }
+                        override fun onStartTrackingTouch(sb: SeekBar?) {}
+                        override fun onStopTrackingTouch(sb: SeekBar?) {}
+                    })
+                }
+                container.addView(walkLabel)
+                container.addView(walkSeek)
+
+                val sprintLabel = TextView(this).apply {
+                    text = "\n按住 Shift 疾跑推杆幅度：${(node.resolvedSprintScale() * 100).toInt()}%"
+                }
+                val sprintSeek = SeekBar(this).apply {
+                    max = 150
+                    progress = (node.resolvedSprintScale() * 100).toInt().coerceIn(100, 150)
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                            val clamped = p.coerceAtLeast(100)
+                            node.sprintScale = clamped / 100f
+                            sprintLabel.text = "\n按住 Shift 疾跑推杆幅度：$clamped%"
+                        }
+                        override fun onStartTrackingTouch(sb: SeekBar?) {}
+                        override fun onStopTrackingTouch(sb: SeekBar?) {}
+                    })
+                }
+                container.addView(sprintLabel)
+                container.addView(sprintSeek)
+
+                val scroll = ScrollView(this).apply { addView(container) }
+                builder.setTitle("左摇杆 / 键盘 WASD 设置")
+                    .setView(scroll)
+                    .setPositiveButton("保存") { _, _ ->
+                        repository.saveProfile(activeProfile)
+                        syncConfigToShizuku()
+                        canvasView?.invalidate()
                     }
-                    val sensSeek = SeekBar(this).apply {
-                        max = 80
-                        progress = node.sensitivity.toInt().coerceIn(5, 80)
-                        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                                val clamped = p.coerceAtLeast(5)
-                                node.sensitivity = clamped.toFloat()
-                                sensLabel.text = "\n视角灵敏度：$clamped"
-                            }
-                            override fun onStartTrackingTouch(sb: SeekBar?) {}
-                            override fun onStopTrackingTouch(sb: SeekBar?) {}
-                        })
+                    .setNegativeButton("删除节点") { _, _ ->
+                        activeProfile.nodes.removeAll { it.id == node.id }
+                        repository.saveProfile(activeProfile)
+                        syncConfigToShizuku()
+                        canvasView?.invalidate()
                     }
-                    val invertCheck = CheckBox(this).apply {
-                        text = "反转 Y 轴视角"
-                        isChecked = node.invertY
-                        setOnCheckedChangeListener { _, checked -> node.invertY = checked }
-                    }
-                    container.addView(sensLabel)
-                    container.addView(sensSeek)
-                    container.addView(invertCheck)
+            }
+            MappingType.RIGHT_STICK_CAMERA -> {
+                val container = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(48, 24, 48, 16)
                 }
 
-                builder.setTitle(
-                    if (node.type == MappingType.LEFT_STICK) "左摇杆轮盘设置" else "右摇杆视角设置"
-                )
-                    .setView(container)
+                val radiusLabel = TextView(this).apply {
+                    text = "视角滑动安全半径：${(node.normRadius * 100).toInt()}%"
+                }
+                val radiusSeek = SeekBar(this).apply {
+                    max = 35
+                    progress = (node.normRadius * 100).toInt().coerceIn(8, 35)
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                            val clamped = p.coerceAtLeast(8)
+                            node.normRadius = clamped / 100f
+                            radiusLabel.text = "视角滑动安全半径：$clamped%"
+                            canvasView?.invalidate()
+                        }
+                        override fun onStartTrackingTouch(sb: SeekBar?) {}
+                        override fun onStopTrackingTouch(sb: SeekBar?) {}
+                    })
+                }
+                container.addView(radiusLabel)
+                container.addView(radiusSeek)
+
+                val sensLabel = TextView(this).apply {
+                    text = "\n手柄右摇杆灵敏度：${node.sensitivity.toInt()}"
+                }
+                val sensSeek = SeekBar(this).apply {
+                    max = 80
+                    progress = node.sensitivity.toInt().coerceIn(5, 80)
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                            val clamped = p.coerceAtLeast(5)
+                            node.sensitivity = clamped.toFloat()
+                            sensLabel.text = "\n手柄右摇杆灵敏度：$clamped"
+                        }
+                        override fun onStartTrackingTouch(sb: SeekBar?) {}
+                        override fun onStopTrackingTouch(sb: SeekBar?) {}
+                    })
+                }
+                container.addView(sensLabel)
+                container.addView(sensSeek)
+
+                val gammaVal = (node.resolvedCurveGamma() * 10).toInt()
+                val gammaLabel = TextView(this).apply {
+                    text = "\n自定义视角曲线 Expo（越大微调越稳）：${gammaVal / 10f}"
+                }
+                val gammaSeek = SeekBar(this).apply {
+                    max = 26
+                    progress = gammaVal.coerceIn(10, 26)
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                            val clamped = p.coerceAtLeast(10)
+                            node.curveGamma = clamped / 10f
+                            gammaLabel.text = "\n自定义视角曲线 Expo（越大微调越稳）：${clamped / 10f}"
+                        }
+                        override fun onStartTrackingTouch(sb: SeekBar?) {}
+                        override fun onStopTrackingTouch(sb: SeekBar?) {}
+                    })
+                }
+                container.addView(gammaLabel)
+                container.addView(gammaSeek)
+
+                val smoothPct = (node.resolvedSmoothingAlpha() * 100).toInt()
+                val smoothLabel = TextView(this).apply {
+                    text = "\n自定义跟手度/防抖（小鸡推荐72%，小米蓝牙推荐42%）：$smoothPct%"
+                }
+                val smoothSeek = SeekBar(this).apply {
+                    max = 100
+                    progress = smoothPct.coerceIn(25, 100)
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                            val clamped = p.coerceAtLeast(25)
+                            node.smoothingAlpha = clamped / 100f
+                            smoothLabel.text = "\n自定义跟手度/防抖（小鸡推荐72%，小米蓝牙推荐42%）：$clamped%"
+                        }
+                        override fun onStartTrackingTouch(sb: SeekBar?) {}
+                        override fun onStopTrackingTouch(sb: SeekBar?) {}
+                    })
+                }
+                container.addView(smoothLabel)
+                container.addView(smoothSeek)
+
+                val mouseSensPct = (node.resolvedMouseSensitivity() * 10).toInt()
+                val mouseSensLabel = TextView(this).apply {
+                    text = "\n鼠标视角灵敏度：${mouseSensPct / 10f}x"
+                }
+                val mouseSensSeek = SeekBar(this).apply {
+                    max = 40
+                    progress = mouseSensPct.coerceIn(2, 40)
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                            val clamped = p.coerceAtLeast(2)
+                            node.mouseSensitivity = clamped / 10f
+                            mouseSensLabel.text = "\n鼠标视角灵敏度：${clamped / 10f}x"
+                        }
+                        override fun onStartTrackingTouch(sb: SeekBar?) {}
+                        override fun onStopTrackingTouch(sb: SeekBar?) {}
+                    })
+                }
+                container.addView(mouseSensLabel)
+                container.addView(mouseSensSeek)
+
+                val invertCheck = CheckBox(this).apply {
+                    text = "反转 Y 轴视角"
+                    isChecked = node.invertY
+                    setOnCheckedChangeListener { _, checked -> node.invertY = checked }
+                }
+                container.addView(invertCheck)
+
+                val scroll = ScrollView(this).apply { addView(container) }
+                builder.setTitle("右摇杆 / 鼠标视角设置")
+                    .setView(scroll)
                     .setPositiveButton("保存") { _, _ ->
                         repository.saveProfile(activeProfile)
                         syncConfigToShizuku()
@@ -685,6 +867,59 @@ class MapperOverlayService : Service() {
         val dialog = builder.create()
         dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
         dialog.show()
+    }
+
+    private fun showLiveKeyRecordDialog(node: MappingNode) {
+        val injector = ShizukuBridge.injector
+        if (injector == null) {
+            Toast.makeText(this, "Shizuku 注入服务未连接", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            injector.startKeyRecord()
+        } catch (_: Throwable) {
+            return
+        }
+
+        var active = true
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("等待按键输入...")
+            .setMessage("请直接按下手柄、外接键盘或鼠标上的任意按键进行绑定")
+            .setNegativeButton("取消") { _, _ -> active = false }
+            .setOnDismissListener { active = false }
+            .create()
+
+        dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        dialog.show()
+
+        val poller = object : Runnable {
+            override fun run() {
+                if (!active) return
+                val code = try { injector.pollRecordedKey() } catch (_: Throwable) { 0 }
+                if (code != 0) {
+                    active = false
+                    val gp = GamepadKey.fromEvdevCode(code) ?: GamepadKey.NONE
+                    val updated = node.copy(key = gp, keyCode = code)
+                    replaceNode(updated)
+                    val label = InputKeyRegistry.labelFor(code, activeProfile.resolvedIconStyle())
+                    Toast.makeText(this@MapperOverlayService, "已绑定按键：$label", Toast.LENGTH_SHORT).show()
+                    dialog.dismiss()
+                } else {
+                    mainHandler.postDelayed(this, 80L)
+                }
+            }
+        }
+        mainHandler.postDelayed(poller, 80L)
+    }
+
+    private fun replaceNode(updated: MappingNode) {
+        val idx = activeProfile.nodes.indexOfFirst { it.id == updated.id }
+        if (idx >= 0) {
+            activeProfile.nodes[idx] = updated
+        }
+        repository.saveProfile(activeProfile)
+        syncConfigToShizuku()
+        canvasView?.invalidate()
     }
 
     private fun getScreenDimensions(): Pair<Int, Int> {
@@ -712,7 +947,7 @@ class MapperOverlayService : Service() {
             val ok = injector.startCapture(json, w, h)
             Toast.makeText(
                 this,
-                if (ok) "手柄映射已启动：点悬浮球编辑，长按预览位置" else "未检测到物理手柄，连接后请重启服务",
+                if (ok) "120Hz 映射已启动（已启用手柄自动调校）" else "启动失败，请检查 Shizuku 状态",
                 Toast.LENGTH_SHORT
             ).show()
         } catch (t: Throwable) {
