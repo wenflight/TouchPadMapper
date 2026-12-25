@@ -77,7 +77,7 @@ class EvdevGamepadReader(
             val output = BufferedReader(InputStreamReader(proc.inputStream)).use { it.readText() }
             proc.waitFor()
 
-            val nameMatch = Regex("name:\s+"([^"]+)"").find(output)
+            val nameMatch = Regex("name:\\s+\"([^\"]+)\"").find(output)
             val name = nameMatch?.groupValues?.get(1) ?: path
 
             // Identify gamepads by presence of BTN_SOUTH (0130) or BTN_EAST (0131) or joystick ABS_X/Y + gamepad keywords
@@ -90,7 +90,7 @@ class EvdevGamepadReader(
 
             val axes = mutableMapOf<Int, AxisCalibration>()
             val absRegex = Regex(
-                "([0-9a-fA-F]{4})\s*:\s*value\s+-?\d+,\s*min\s+(-?\d+),\s*max\s+(-?\d+),\s*fuzz\s+\d+,\s*flat\s+(\d+)"
+                "([0-9a-fA-F]{4})\\s*:\\s*value\\s+-?\\d+,\\s*min\\s+(-?\\d+),\\s*max\\s+(-?\\d+),\\s*fuzz\\s+\\d+,\\s*flat\\s+(\\d+)"
             )
             for (match in absRegex.findAll(output)) {
                 val code = match.groupValues[1].toInt(16)
