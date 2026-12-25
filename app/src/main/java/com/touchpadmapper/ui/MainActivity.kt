@@ -279,7 +279,12 @@ class MainActivity : AppCompatActivity() {
             try {
                 val text = injector.listInputDevices()
                 lastRawInputDevicesText = text
-                binding.tvGamepadStatus.text = text
+                val debugInfo = try { injector.getLastInputDebugInfo() } catch (_: Throwable) { "" }
+                binding.tvGamepadStatus.text = if (debugInfo.isNotBlank() && debugInfo != "尚未收到按键事件") {
+                    "$text\n$debugInfo"
+                } else {
+                    text
+                }
                 refreshGamesUi()
             } catch (t: Throwable) {
                 binding.tvGamepadStatus.text = "检测失败：${t.message}"
@@ -872,9 +877,15 @@ class MainActivity : AppCompatActivity() {
 
         if (serviceConnected) {
             try {
-                val text = ShizukuBridge.injector?.listInputDevices() ?: "未检测到外设"
+                val injector = ShizukuBridge.injector
+                val text = injector?.listInputDevices() ?: "未检测到外设"
                 lastRawInputDevicesText = text
-                binding.tvGamepadStatus.text = text
+                val debugInfo = try { injector?.getLastInputDebugInfo().orEmpty() } catch (_: Throwable) { "" }
+                binding.tvGamepadStatus.text = if (debugInfo.isNotBlank() && debugInfo != "尚未收到按键事件") {
+                    "$text\n$debugInfo"
+                } else {
+                    text
+                }
             } catch (_: Throwable) {
             }
         }

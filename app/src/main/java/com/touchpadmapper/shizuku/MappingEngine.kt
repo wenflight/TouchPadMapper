@@ -17,7 +17,8 @@ import kotlin.math.pow
 /**
  * 120Hz (8ms) multi-touch mapping engine with:
  * - Smart per-device axis role detection (supports both USB XInput ABS_RX/RY and Xiaomi BT 0..255 ABS_Z/RZ)
- * - Digital trigger mapping (BTN_TL2/BTN_TR2 -> LT/RT for GameSir X5 Lite & Xiaomi BT)
+ * - Unified digital + analog trigger mapping (BTN_TL2/BTN_TR2 + ABS_BRAKE/ABS_GAS/ABS_Z/ABS_RZ)
+ * - Cutout/inset-aware viewport mapping so overlay button positions match injected touch coordinates
  * - Hardware-specific auto-tuning (GameSir X5 Lite Hall low deadzone + Xiaomi BT anti-jitter EMA smoothing)
  * - Expo response curve for smooth 3D micro-aiming + fast turn speed
  * - Keyboard WASD 8-way wheel (Alt walk / Shift sprint) + Mouse relative 3D camera
@@ -32,6 +33,14 @@ class MappingEngine(
     private var screenW: Int = 2400
     @Volatile
     private var screenH: Int = 1080
+    @Volatile
+    private var viewportOffsetX: Int = 0
+    @Volatile
+    private var viewportOffsetY: Int = 0
+    @Volatile
+    private var viewportW: Int = 0
+    @Volatile
+    private var viewportH: Int = 0
 
     // Auto-detected hardware preset based on attached gamepad name
     @Volatile
@@ -41,6 +50,11 @@ class MappingEngine(
     private var recordingKey = false
     @Volatile
     private var recordedKeyCode = 0
+
+    @Volatile
+    private var lastInputDebugInfo: String = "尚未收到按键事件"
+    @Volatile
+    private var buttonHitCount: Int = 0
 
     // Gamepad analog stick states [-1, 1]
     @Volatile private var leftX = 0f
@@ -67,8 +81,15 @@ class MappingEngine(
     private var pendingMouseDy = 0f
     private var lastMouseMoveMs = 0L
 
-    private var ltPressed = false
-    private var rtPressed = false
+    // Unified digital + analog trigger states so they never overwrite each other
+    private val triggerLock = Any()
+    private var ltDigitalPressed = false
+    private var ltAnalogPressed = false
+    private var ltEffectivePressed = false
+    private var rtDigitalPressed = false
+    private var rtAnalogPressed = false
+    private var rtEffectivePressed = false
+
     private var hatX = 0
     private var hatY = 0
 
@@ -83,6 +104,15 @@ class MappingEngine(
         screenW = width.coerceAtLeast(1)
         screenH = height.coerceAtLeast(1)
     }
+
+    fun configureViewport(offsetX: Int, offsetY: Int, width: Int, height: Int) {
+        viewportOffsetX = offsetX
+        viewportOffsetY = offsetY
+        viewportW = width.coerceAtLeast(0)
+        viewportH = height.coerceAtLeast(0)
+    }
+
+    fun getLastInputDebugInfo(): String = lastInputDebugInfo
 
     fun startKeyRecord() {
         recordedKeyCode = 0
@@ -115,6 +145,22 @@ class MappingEngine(
         smoothRightX = 0f
         smoothRightY = 0f
         mouseAimLocked = false
+        keyW = false
+        keyA = false
+        keyS = false
+        keyD = false
+        keyWalkMod = false
+        keySprintMod = false
+        hatX = 0
+        hatY = 0
+        synchronized(triggerLock) {
+            ltDigitalPressed = false
+            ltAnalogPressed = false
+            ltEffectivePressed = false
+            rtDigitalPressed = false
+            rtAnalogPressed = false
+            rtEffectivePressed = false
+        }
         touchEngine.releaseAll()
     }
 
@@ -128,11 +174,71 @@ class MappingEngine(
         }
     }
 
-    override fun onKeyEvent(evdevCode: Int, pressed: Boolean) {
-        // Normalize digital triggers (BTN_TL2 312 / BTN_TR2 313) emitted by GameSir X5 Lite & Xiaomi BT
+    override fun onKeyEvent(device: InputDeviceInfo, evdevCode: Int, pressed: Boolean) {
+        // Handle digital triggers (BTN_TL2 312 / BTN_TR2 313) through unified trigger state
+        if (evdevCode == InputKeyRegistry.BTN_TL2) {
+            if (recordingKey && pressed) {
+                recordedKeyCode = GamepadKey.LT.evdevCode
+                return
+            }
+            updateTriggerState(isLeft = true, digital = pressed, sourceName = device.name, rawCode = evdevCode)
+            return
+        }
+        if (evdevCode == InputKeyRegistry.BTN_TR2) {
+            if (recordingKey && pressed) {
+                recordedKeyCode = GamepadKey.RT.evdevCode
+                return
+            }
+            updateTriggerState(isLeft = false, digital = pressed, sourceName = device.name, rawCode = evdevCode)
+            return
+        }
+
+        // Legacy HID joystick button codes (288..299) when gamepad lacks standard BTN_SOUTH/EAST
+        if (device.usesLegacyJoystickButtons && evdevCode in 288..299) {
+            val mappedLegacy = when (evdevCode) {
+                288 -> GamepadKey.A.evdevCode
+                289 -> GamepadKey.B.evdevCode
+                290 -> GamepadKey.X.evdevCode
+                291 -> GamepadKey.Y.evdevCode
+                292 -> GamepadKey.LB.evdevCode
+                293 -> GamepadKey.RB.evdevCode
+                294 -> {
+                    if (recordingKey && pressed) {
+                        recordedKeyCode = GamepadKey.LT.evdevCode
+                        return
+                    }
+                    updateTriggerState(isLeft = true, digital = pressed, sourceName = device.name, rawCode = evdevCode)
+                    return
+                }
+                295 -> {
+                    if (recordingKey && pressed) {
+                        recordedKeyCode = GamepadKey.RT.evdevCode
+                        return
+                    }
+                    updateTriggerState(isLeft = false, digital = pressed, sourceName = device.name, rawCode = evdevCode)
+                    return
+                }
+                296 -> GamepadKey.SELECT.evdevCode
+                297 -> GamepadKey.START.evdevCode
+                298 -> GamepadKey.L3.evdevCode
+                299 -> GamepadKey.R3.evdevCode
+                else -> evdevCode
+            }
+            if (recordingKey && pressed) {
+                recordedKeyCode = mappedLegacy
+                return
+            }
+            handleDigitalCode(mappedLegacy, pressed, sourceName = device.name, rawCode = evdevCode)
+            return
+        }
+
         val normalizedCode = when (evdevCode) {
-            InputKeyRegistry.BTN_TL2 -> GamepadKey.LT.evdevCode
-            InputKeyRegistry.BTN_TR2 -> GamepadKey.RT.evdevCode
+            InputKeyRegistry.BTN_DPAD_UP -> GamepadKey.DPAD_UP.evdevCode
+            InputKeyRegistry.BTN_DPAD_DOWN -> GamepadKey.DPAD_DOWN.evdevCode
+            InputKeyRegistry.BTN_DPAD_LEFT -> GamepadKey.DPAD_LEFT.evdevCode
+            InputKeyRegistry.BTN_DPAD_RIGHT -> GamepadKey.DPAD_RIGHT.evdevCode
+            InputKeyRegistry.KEY_BACK ->
+                if (InputDeviceKind.GAMEPAD in device.kinds) GamepadKey.SELECT.evdevCode else evdevCode
             else -> evdevCode
         }
 
@@ -159,7 +265,7 @@ class MappingEngine(
             InputKeyRegistry.KEY_LEFTSHIFT -> keySprintMod = pressed
         }
 
-        handleDigitalCode(normalizedCode, pressed)
+        handleDigitalCode(normalizedCode, pressed, sourceName = device.name, rawCode = evdevCode)
     }
 
     override fun onRelativeEvent(relCode: Int, delta: Int) {
@@ -194,38 +300,58 @@ class MappingEngine(
                 if (!device.hasRxRy) {
                     rightX = cal.normalizeSigned(value)
                 } else {
-                    handleTrigger(GamepadKey.LT, cal.normalizeUnsigned(value))
+                    updateTriggerState(
+                        isLeft = true,
+                        analog = cal.normalizeUnsigned(value) > 0.30f,
+                        sourceName = device.name,
+                        rawCode = axisCode
+                    )
                 }
             }
             EvdevGamepadReader.ABS_RZ -> {
                 if (!device.hasRxRy) {
                     rightY = cal.normalizeSigned(value)
                 } else {
-                    handleTrigger(GamepadKey.RT, cal.normalizeUnsigned(value))
+                    updateTriggerState(
+                        isLeft = false,
+                        analog = cal.normalizeUnsigned(value) > 0.30f,
+                        sourceName = device.name,
+                        rawCode = axisCode
+                    )
                 }
             }
 
-            EvdevGamepadReader.ABS_BRAKE -> handleTrigger(GamepadKey.LT, cal.normalizeUnsigned(value))
-            EvdevGamepadReader.ABS_GAS -> handleTrigger(GamepadKey.RT, cal.normalizeUnsigned(value))
+            EvdevGamepadReader.ABS_BRAKE -> updateTriggerState(
+                isLeft = true,
+                analog = cal.normalizeUnsigned(value) > 0.30f,
+                sourceName = device.name,
+                rawCode = axisCode
+            )
+            EvdevGamepadReader.ABS_GAS -> updateTriggerState(
+                isLeft = false,
+                analog = cal.normalizeUnsigned(value) > 0.30f,
+                sourceName = device.name,
+                rawCode = axisCode
+            )
 
             EvdevGamepadReader.ABS_HAT0X -> {
                 val prev = hatX
                 hatX = value.coerceIn(-1, 1)
                 if (prev != hatX) {
-                    if (prev == -1) handleSyntheticKey(GamepadKey.DPAD_LEFT, false)
-                    if (prev == 1) handleSyntheticKey(GamepadKey.DPAD_RIGHT, false)
-                    if (hatX == -1) handleSyntheticKey(GamepadKey.DPAD_LEFT, true)
-                    if (hatX == 1) handleSyntheticKey(GamepadKey.DPAD_RIGHT, true)
+                    if (prev == -1) handleSyntheticKey(GamepadKey.DPAD_LEFT, false, device.name)
+                    if (prev == 1) handleSyntheticKey(GamepadKey.DPAD_RIGHT, false, device.name)
+                    if (hatX == -1) handleSyntheticKey(GamepadKey.DPAD_LEFT, true, device.name)
+                    if (hatX == 1) handleSyntheticKey(GamepadKey.DPAD_RIGHT, true, device.name)
                 }
             }
             EvdevGamepadReader.ABS_HAT0Y -> {
                 val prev = hatY
                 hatY = value.coerceIn(-1, 1)
                 if (prev != hatY) {
-                    if (prev == -1) handleSyntheticKey(GamepadKey.DPAD_UP, false)
-                    if (prev == 1) handleSyntheticKey(GamepadKey.DPAD_DOWN, false)
-                    if (hatY == -1) handleSyntheticKey(GamepadKey.DPAD_UP, true)
-                    if (hatY == 1) handleSyntheticKey(GamepadKey.DPAD_DOWN, true)
+                    if (prev == -1) handleSyntheticKey(GamepadKey.DPAD_UP, false, device.name)
+                    if (prev == 1) handleSyntheticKey(GamepadKey.DPAD_DOWN, false, device.name)
+                    if (hatY == -1) handleSyntheticKey(GamepadKey.DPAD_UP, true, device.name)
+                    if (hatY == 1) handleSyntheticKey(GamepadKey.DPAD_DOWN, true, device.name)
                 }
             }
         }
@@ -236,31 +362,71 @@ class MappingEngine(
         return if (selected == ControllerTuningPreset.AUTO) autoDetectedPreset else selected
     }
 
-    private fun handleTrigger(key: GamepadKey, normalized: Float) {
-        val nowPressed = normalized > 0.30f
-        if (key == GamepadKey.LT && nowPressed != ltPressed) {
-            ltPressed = nowPressed
-            handleSyntheticKey(GamepadKey.LT, nowPressed)
-        } else if (key == GamepadKey.RT && nowPressed != rtPressed) {
-            rtPressed = nowPressed
-            handleSyntheticKey(GamepadKey.RT, nowPressed)
+    private fun updateTriggerState(
+        isLeft: Boolean,
+        digital: Boolean? = null,
+        analog: Boolean? = null,
+        sourceName: String = "",
+        rawCode: Int = 0
+    ) {
+        val shouldEmit: Boolean? = synchronized(triggerLock) {
+            if (isLeft) {
+                if (digital != null) ltDigitalPressed = digital
+                if (analog != null) ltAnalogPressed = analog
+                val eff = ltDigitalPressed || ltAnalogPressed
+                if (eff != ltEffectivePressed) {
+                    ltEffectivePressed = eff
+                    eff
+                } else null
+            } else {
+                if (digital != null) rtDigitalPressed = digital
+                if (analog != null) rtAnalogPressed = analog
+                val eff = rtDigitalPressed || rtAnalogPressed
+                if (eff != rtEffectivePressed) {
+                    rtEffectivePressed = eff
+                    eff
+                } else null
+            }
+        }
+        if (shouldEmit != null) {
+            val key = if (isLeft) GamepadKey.LT else GamepadKey.RT
+            handleDigitalCode(key.evdevCode, shouldEmit, sourceName = sourceName, rawCode = rawCode)
         }
     }
 
-    private fun handleSyntheticKey(key: GamepadKey, pressed: Boolean) {
+    private fun handleSyntheticKey(key: GamepadKey, pressed: Boolean, sourceName: String = "") {
         if (recordingKey && pressed) {
             recordedKeyCode = key.evdevCode
             return
         }
-        handleDigitalCode(key.evdevCode, pressed)
+        handleDigitalCode(key.evdevCode, pressed, sourceName = sourceName, rawCode = key.evdevCode)
     }
 
-    private fun handleDigitalCode(evdevCode: Int, pressed: Boolean) {
+    private fun toScreenX(normX: Float): Float {
+        val vw = if (viewportW > 0) viewportW else screenW
+        return (viewportOffsetX + normX * vw).coerceIn(1f, (screenW - 1).coerceAtLeast(1).toFloat())
+    }
+
+    private fun toScreenY(normY: Float): Float {
+        val vh = if (viewportH > 0) viewportH else screenH
+        return (viewportOffsetY + normY * vh).coerceIn(1f, (screenH - 1).coerceAtLeast(1).toFloat())
+    }
+
+    private fun handleDigitalCode(
+        evdevCode: Int,
+        pressed: Boolean,
+        sourceName: String = "",
+        rawCode: Int = evdevCode
+    ) {
         val nodes = profile?.nodes ?: return
+        var matched = 0
+        val coordsList = mutableListOf<String>()
         for (node in nodes) {
             if (node.type == MappingType.BUTTON && node.resolvedKeyCode() == evdevCode) {
-                val x = node.normX * screenW
-                val y = node.normY * screenH
+                matched++
+                val x = toScreenX(node.normX)
+                val y = toScreenY(node.normY)
+                coordsList.add("(${x.toInt()},${y.toInt()})")
                 if (pressed) {
                     touchEngine.pointerDown(node.id, x, y)
                 } else {
@@ -268,11 +434,29 @@ class MappingEngine(
                 }
             }
         }
+        if (pressed) buttonHitCount++
+        val vw = if (viewportW > 0) viewportW else screenW
+        val vh = if (viewportH > 0) viewportH else screenH
+        val stateLabel = if (pressed) "按下" else "抬起"
+        val matchHint = if (matched > 0) {
+            "命中 $matched 个键位 → ${coordsList.joinToString(",")}"
+        } else {
+            "未匹配到按键节点（请核对键码）"
+        }
+        lastInputDebugInfo = buildString {
+            append("最近按键 #$buttonHitCount [$stateLabel] raw=$rawCode -> mapped=$evdevCode")
+            if (sourceName.isNotEmpty()) append(" ($sourceName)")
+            append("\n$matchHint")
+            append("\n屏幕=${screenW}×${screenH} 视口=(${viewportOffsetX},${viewportOffsetY}) ${vw}×${vh}")
+            append("\n注入状态=${touchEngine.lastInjectStatus}")
+        }
     }
 
     private fun tickSticksAndMouse() {
         val currentProfile = profile ?: return
-        val minDim = min(screenW, screenH).toFloat()
+        val vw = if (viewportW > 0) viewportW else screenW
+        val vh = if (viewportH > 0) viewportH else screenH
+        val minDim = min(vw, vh).toFloat()
 
         for (node in currentProfile.nodes) {
             when (node.type) {
@@ -284,8 +468,8 @@ class MappingEngine(
     }
 
     private fun tickLeftStickAndWasd(node: MappingNode, minDim: Float) {
-        val cx = node.normX * screenW
-        val cy = node.normY * screenH
+        val cx = toScreenX(node.normX)
+        val cy = toScreenY(node.normY)
         val baseRadius = node.normRadius * minDim
 
         val tuning = effectiveTuning()
@@ -330,8 +514,8 @@ class MappingEngine(
     }
 
     private fun tickRightCameraAndMouse(node: MappingNode, minDim: Float) {
-        val cx = node.normX * screenW
-        val cy = node.normY * screenH
+        val cx = toScreenX(node.normX)
+        val cy = toScreenY(node.normY)
         val maxRadius = (node.normRadius * minDim).coerceAtLeast(60f)
 
         // 1. Mouse relative camera

@@ -215,6 +215,16 @@ object InputKeyRegistry {
     const val BTN_TL2 = 312
     const val BTN_TR2 = 313
 
+    // Additional gamepad / navigation evdev codes
+    const val KEY_BACK = 158
+    const val BTN_C = 306
+    const val BTN_Z = 309
+    const val BTN_MODE = 316
+    const val BTN_DPAD_UP = 544
+    const val BTN_DPAD_DOWN = 545
+    const val BTN_DPAD_LEFT = 546
+    const val BTN_DPAD_RIGHT = 547
+
     private val keyboardAndMouseLabels: Map<Int, String> = mapOf(
         KEY_ESC to "Esc",
         KEY_1 to "1", KEY_2 to "2", KEY_3 to "3", KEY_4 to "4", KEY_5 to "5",
@@ -249,7 +259,16 @@ object InputKeyRegistry {
         if (gp != null && gp != GamepadKey.NONE) {
             return style.labelFor(gp)
         }
-        return keyboardAndMouseLabels[code] ?: if (code == 0) "?" else "K$code"
+        keyboardAndMouseLabels[code]?.let { return it }
+        return when {
+            code == BTN_C -> "C"
+            code == BTN_Z -> "Z"
+            code == BTN_MODE -> "Home"
+            code == KEY_BACK -> "Back"
+            code in 288..303 -> "J${code - 287}"
+            code == 0 -> "?"
+            else -> "K$code"
+        }
     }
 
     fun accentColorFor(code: Int, style: IconStyle): Int {
@@ -284,7 +303,11 @@ data class MappingNode(
     var walkScale: Float = 0.40f,
     var sprintScale: Float = 1.20f
 ) {
-    fun resolvedKeyCode(): Int = if (keyCode != 0) keyCode else key.evdevCode
+    fun resolvedKeyCode(): Int {
+        if (keyCode != 0) return keyCode
+        val k: GamepadKey? = key
+        return k?.evdevCode ?: 0
+    }
     fun resolvedMouseSensitivity(): Float = if (mouseSensitivity > 0.05f) mouseSensitivity else 1.2f
     fun resolvedCurveGamma(): Float = if (curveGamma in 1.0f..3.0f) curveGamma else 1.70f
     fun resolvedSmoothingAlpha(): Float = if (smoothingAlpha in 0.15f..1.0f) smoothingAlpha else 0.55f

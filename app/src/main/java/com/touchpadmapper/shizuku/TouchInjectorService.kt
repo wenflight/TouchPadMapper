@@ -32,6 +32,7 @@ class TouchInjectorService : ITouchInjector.Stub() {
         stopCapture()
         touchEngine.setDisplayId(displayId)
         mappingEngine.configure(profile, screenWidth, screenHeight)
+        mappingEngine.configureViewport(0, 0, screenWidth, screenHeight)
         mappingEngine.startLoop()
         val ok = evdevReader.start()
         capturing = ok
@@ -52,6 +53,17 @@ class TouchInjectorService : ITouchInjector.Stub() {
         touchEngine.setDisplayId(displayId)
         mappingEngine.configure(profile, screenWidth, screenHeight)
     }
+
+    override fun updateViewport(
+        offsetX: Int,
+        offsetY: Int,
+        viewportWidth: Int,
+        viewportHeight: Int
+    ) {
+        mappingEngine.configureViewport(offsetX, offsetY, viewportWidth, viewportHeight)
+    }
+
+    override fun getLastInputDebugInfo(): String = mappingEngine.getLastInputDebugInfo()
 
     override fun stopCapture() {
         capturing = false

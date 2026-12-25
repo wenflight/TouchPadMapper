@@ -80,6 +80,9 @@ class MapperOverlayService : Service() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val delayedSyncRunnable = Runnable {
+        syncConfigToShizuku()
+    }
     private val autoHideRunnable = Runnable {
         if (!isEditMode) {
             canvasView?.animate()?.alpha(0f)?.setDuration(250L)?.withEndAction {
@@ -146,6 +149,7 @@ class MapperOverlayService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         cancelAutoHide()
+        mainHandler.removeCallbacks(delayedSyncRunnable)
         try {
             displayManager.unregisterDisplayListener(displayListener)
         } catch (_: Throwable) {
@@ -280,7 +284,24 @@ class MapperOverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
-        )
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                fitInsetsTypes = 0
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        view.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
+                syncConfigToShizuku()
+                mainHandler.removeCallbacks(delayedSyncRunnable)
+                mainHandler.postDelayed(delayedSyncRunnable, 250L)
+            }
+        }
         canvasParams = params
         windowManager.addView(view, params)
     }
@@ -527,6 +548,9 @@ class MapperOverlayService : Service() {
         }
         addBarButton("手感/外观", Color.rgb(125, 211, 252)) {
             showAppearanceDialog()
+        }
+        addBarButton("按键诊断", Color.rgb(196, 181, 253)) {
+            showInputDiagnosticsDialog()
         }
         addBarButton("完成", Color.rgb(74, 222, 128)) {
             toggleEditMode()
@@ -1048,11 +1072,84 @@ class MapperOverlayService : Service() {
         dialog.show()
     }
 
+    private fun showInputDiagnosticsDialog() {
+        val injector = ShizukuBridge.injector
+        if (injector == null) {
+            Toast.makeText(this, "Shizuku 注入服务未连接", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val tv = TextView(this).apply {
+            setPadding(48, 32, 48, 24)
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            text = "请按下任意手柄 / 键盘按键查看键码与注入坐标..."
+        }
+        var active = true
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("按键与坐标诊断")
+            .setView(tv)
+            .setNegativeButton("关闭") { _, _ -> active = false }
+            .setOnDismissListener { active = false }
+            .create()
+        dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        dialog.show()
+
+        val poller = object : Runnable {
+            override fun run() {
+                if (!active) return
+                val info = try {
+                    injector.getLastInputDebugInfo()
+                } catch (t: Throwable) {
+                    "读取诊断信息失败：${t.message}"
+                }
+                val devices = try {
+                    injector.listInputDevices()
+                } catch (_: Throwable) {
+                    ""
+                }
+                val (dispId, realW, realH) = getTargetDisplayAndSize()
+                val view = canvasView
+                val loc = IntArray(2)
+                val vpText = if (overlayAttachedToTarget && view != null && view.width > 0 && view.height > 0) {
+                    view.getLocationOnScreen(loc)
+                    "(${loc[0]},${loc[1]}) ${view.width}×${view.height}"
+                } else {
+                    "(0,0) ${realW}×${realH}"
+                }
+                tv.text = buildString {
+                    append(info)
+                    append("\n\n目标屏幕 ID:$dispId 物理=${realW}×${realH}")
+                    append("\n悬浮层视口=$vpText")
+                    if (devices.isNotBlank()) {
+                        append("\n\n已识别输入设备：\n$devices")
+                    }
+                }
+                mainHandler.postDelayed(this, 150L)
+            }
+        }
+        mainHandler.post(poller)
+    }
+
     private fun getTargetDisplayAndSize(): Triple<Int, Int, Int> {
         val targetDisplay = DisplayTargetHelper.resolveTargetDisplay(this, activeProfile.resolvedTargetDisplayId())
         activeDisplayId = targetDisplay.displayId
         val (w, h) = DisplayTargetHelper.getDisplayDimensions(this, targetDisplay)
         return Triple(targetDisplay.displayId, w, h)
+    }
+
+    private fun syncViewportToShizuku(realW: Int, realH: Int) {
+        val injector = ShizukuBridge.injector ?: return
+        val view = canvasView
+        try {
+            if (overlayAttachedToTarget && view != null && view.width > 0 && view.height > 0) {
+                val loc = IntArray(2)
+                view.getLocationOnScreen(loc)
+                injector.updateViewport(loc[0], loc[1], view.width, view.height)
+            } else {
+                injector.updateViewport(0, 0, realW, realH)
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     private fun startShizukuCapture() {
@@ -1065,6 +1162,9 @@ class MapperOverlayService : Service() {
         val json = repository.toJson(activeProfile)
         try {
             val ok = injector.startCapture(json, w, h, dispId)
+            if (ok) {
+                syncViewportToShizuku(w, h)
+            }
             val dispHint = if (dispId == Display.DEFAULT_DISPLAY) "主屏" else "副屏 ID:$dispId"
             Toast.makeText(
                 this,
@@ -1081,6 +1181,7 @@ class MapperOverlayService : Service() {
         val (dispId, w, h) = getTargetDisplayAndSize()
         try {
             injector.updateConfig(repository.toJson(activeProfile), w, h, dispId)
+            syncViewportToShizuku(w, h)
         } catch (_: Throwable) {
         }
     }

@@ -46,12 +46,13 @@ data class InputDeviceInfo(
     val kinds: Set<InputDeviceKind>,
     val axes: Map<Int, AxisCalibration>,
     /** True if device exposes ABS_RX/ABS_RY (USB XInput); false if right stick is on ABS_Z/ABS_RZ (Xiaomi BT / Android HID). */
-    val hasRxRy: Boolean
+    val hasRxRy: Boolean,
+    val usesLegacyJoystickButtons: Boolean = false
 )
 
 interface RawInputEventListener {
     fun onDeviceAttached(device: InputDeviceInfo)
-    fun onKeyEvent(evdevCode: Int, pressed: Boolean)
+    fun onKeyEvent(device: InputDeviceInfo, evdevCode: Int, pressed: Boolean)
     fun onAxisEvent(device: InputDeviceInfo, axisCode: Int, value: Int, calibration: AxisCalibration?)
     fun onRelativeEvent(relCode: Int, delta: Int)
 }
@@ -91,43 +92,103 @@ class EvdevGamepadReader(
             val nameMatch = Regex("name:\\s+\"([^\"]+)\"").find(output)
             val name = nameMatch?.groupValues?.get(1) ?: path
 
-            val isTouchscreen = output.contains("0035") && output.contains("0036")
+            val keyCodes = mutableSetOf<Int>()
+            val relCodes = mutableSetOf<Int>()
+            val axes = mutableMapOf<Int, AxisCalibration>()
+
+            val sectionHeaderRegex = Regex("^\\s*[A-Z]+\\s*\\(([0-9a-fA-F]{4})\\):(.*)$")
+            val hexCodeRegex = Regex("\\b([0-9a-fA-F]{4})\\b")
+            val absRegex = Regex(
+                "([0-9a-fA-F]{4})\\s*:\\s*value\\s+-?\\d+,\\s*min\\s+(-?\\d+),\\s*max\\s+(-?\\d+),\\s*fuzz\\s+\\d+,\\s*flat\\s+(\\d+)"
+            )
+
+            var currentSection = ""
+            for (line in output.lineSequence()) {
+                val trimmed = line.trim()
+                val headerMatch = sectionHeaderRegex.find(line)
+                val payload: String
+                if (headerMatch != null) {
+                    currentSection = when (headerMatch.groupValues[1].uppercase()) {
+                        "0001" -> "KEY"
+                        "0002" -> "REL"
+                        "0003" -> "ABS"
+                        else -> ""
+                    }
+                    payload = headerMatch.groupValues[2]
+                } else if (
+                    trimmed.startsWith("input props", ignoreCase = true) ||
+                    trimmed.startsWith("events:", ignoreCase = true) ||
+                    trimmed.startsWith("name:", ignoreCase = true) ||
+                    trimmed.startsWith("add device", ignoreCase = true)
+                ) {
+                    currentSection = ""
+                    continue
+                } else {
+                    payload = line
+                }
+
+                when (currentSection) {
+                    "KEY" -> {
+                        for (m in hexCodeRegex.findAll(payload)) {
+                            keyCodes.add(m.groupValues[1].toInt(16))
+                        }
+                    }
+                    "REL" -> {
+                        for (m in hexCodeRegex.findAll(payload)) {
+                            relCodes.add(m.groupValues[1].toInt(16))
+                        }
+                    }
+                    "ABS" -> {
+                        for (match in absRegex.findAll(payload)) {
+                            val code = match.groupValues[1].toInt(16)
+                            val min = match.groupValues[2].toInt()
+                            val max = match.groupValues[3].toInt()
+                            val flat = match.groupValues[4].toInt()
+                            axes[code] = AxisCalibration(min, max, flat)
+                        }
+                    }
+                }
+            }
+
+            // Only treat as touchscreen when ABS_MT_POSITION_X (0x0035) and Y (0x0036) are in ABS section
+            val isTouchscreen = axes.containsKey(0x0035) && axes.containsKey(0x0036)
             if (isTouchscreen) return null
 
             val kinds = mutableSetOf<InputDeviceKind>()
+            val hasStandardGamepadKeys = keyCodes.contains(0x0130) || keyCodes.contains(0x0131) ||
+                keyCodes.contains(0x0133) || keyCodes.contains(0x0134) ||
+                keyCodes.contains(0x0136) || keyCodes.contains(0x0137)
+            val hasLegacyJoystickKeys = keyCodes.contains(0x0120) || keyCodes.contains(0x0121) ||
+                keyCodes.contains(0x0122) || keyCodes.contains(0x0123)
+            val hasKeyboardKeys = keyCodes.contains(0x0011) && keyCodes.contains(0x001e) &&
+                keyCodes.contains(0x001f) && keyCodes.contains(0x0020)
+            val hasMouse = relCodes.contains(0x0000) && relCodes.contains(0x0001) &&
+                keyCodes.contains(0x0110)
+            val hasGamepadAxes = axes.containsKey(ABS_X) && axes.containsKey(ABS_Y)
 
-            if (output.contains("0130") || output.contains("0131") ||
-                output.contains("0133") || output.contains("0134")
+            if (hasStandardGamepadKeys || hasLegacyJoystickKeys ||
+                (hasGamepadAxes && keyCodes.isNotEmpty() && !hasKeyboardKeys)
             ) {
                 kinds.add(InputDeviceKind.GAMEPAD)
             }
-
-            if (output.contains("REL (0002)") && output.contains("0110")) {
+            if (hasMouse) {
                 kinds.add(InputDeviceKind.MOUSE)
             }
-
-            if (output.contains("0011") && output.contains("001e") &&
-                output.contains("001f") && output.contains("0020")
-            ) {
+            if (hasKeyboardKeys) {
                 kinds.add(InputDeviceKind.KEYBOARD)
             }
 
             if (kinds.isEmpty()) return null
 
-            val axes = mutableMapOf<Int, AxisCalibration>()
-            val absRegex = Regex(
-                "([0-9a-fA-F]{4})\\s*:\\s*value\\s+-?\\d+,\\s*min\\s+(-?\\d+),\\s*max\\s+(-?\\d+),\\s*fuzz\\s+\\d+,\\s*flat\\s+(\\d+)"
-            )
-            for (match in absRegex.findAll(output)) {
-                val code = match.groupValues[1].toInt(16)
-                val min = match.groupValues[2].toInt()
-                val max = match.groupValues[3].toInt()
-                val flat = match.groupValues[4].toInt()
-                axes[code] = AxisCalibration(min, max, flat)
-            }
-
             val hasRxRy = axes.containsKey(ABS_RX) || axes.containsKey(ABS_RY)
-            InputDeviceInfo(path = path, name = name, kinds = kinds, axes = axes, hasRxRy = hasRxRy)
+            InputDeviceInfo(
+                path = path,
+                name = name,
+                kinds = kinds,
+                axes = axes,
+                hasRxRy = hasRxRy,
+                usesLegacyJoystickButtons = hasLegacyJoystickKeys && !hasStandardGamepadKeys
+            )
         } catch (t: Throwable) {
             Log.d(TAG, "probeDevice($path) skipped: ${t.message}")
             null
@@ -186,20 +247,24 @@ class EvdevGamepadReader(
                         val code = bb.getShort(offset + typeOffset + 2).toInt() and 0xFFFF
                         val value = bb.getInt(offset + typeOffset + 4)
 
-                        when (type) {
-                            EV_KEY -> {
-                                if (value == 0 || value == 1) {
-                                    listener.onKeyEvent(code, value == 1)
+                        try {
+                            when (type) {
+                                EV_KEY -> {
+                                    if (value == 0 || value == 1) {
+                                        listener.onKeyEvent(device, code, value == 1)
+                                    }
+                                }
+                                EV_REL -> {
+                                    if (value != 0) {
+                                        listener.onRelativeEvent(code, value)
+                                    }
+                                }
+                                EV_ABS -> {
+                                    listener.onAxisEvent(device, code, value, device.axes[code])
                                 }
                             }
-                            EV_REL -> {
-                                if (value != 0) {
-                                    listener.onRelativeEvent(code, value)
-                                }
-                            }
-                            EV_ABS -> {
-                                listener.onAxisEvent(device, code, value, device.axes[code])
-                            }
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Event dispatch error on ${device.name}: ${t.message}")
                         }
                         offset += eventSize
                     }

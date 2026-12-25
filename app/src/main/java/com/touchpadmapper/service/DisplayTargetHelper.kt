@@ -94,6 +94,15 @@ object DisplayTargetHelper {
     }
 
     fun getDisplayDimensions(context: Context, display: Display): Pair<Int, Int> {
+        val size = Point()
+        try {
+            @Suppress("DEPRECATION")
+            display.getRealSize(size)
+            if (size.x > 0 && size.y > 0) {
+                return size.x to size.y
+            }
+        } catch (_: Throwable) {
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val dispCtx = context.createDisplayContext(display)
@@ -105,9 +114,6 @@ object DisplayTargetHelper {
             }
         } catch (_: Throwable) {
         }
-        val size = Point()
-        @Suppress("DEPRECATION")
-        display.getRealSize(size)
         return size.x.coerceAtLeast(1) to size.y.coerceAtLeast(1)
     }
 

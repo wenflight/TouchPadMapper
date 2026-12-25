@@ -21,6 +21,11 @@ class MultiTouchEngine {
     private val activePointers = mutableListOf<ActivePointer>()
     private val usedIds = BooleanArray(MAX_POINTERS)
     private var downTime: Long = 0L
+    private var lastEventTime: Long = 0L
+
+    @Volatile
+    var lastInjectStatus: String = "OK"
+        private set
 
     @Volatile
     var targetDisplayId: Int = 0
@@ -197,12 +202,19 @@ class MultiTouchEngine {
                 y = activePointers[i].y
                 pressure = 1.0f
                 size = 1.0f
+                touchMajor = 16f
+                touchMinor = 16f
+                toolMajor = 16f
+                toolMinor = 16f
             }
         }
 
+        val safeTime = maxOf(eventTime, downTime, lastEventTime)
+        lastEventTime = safeTime
+
         val event = MotionEvent.obtain(
             downTime,
-            eventTime,
+            safeTime,
             action,
             count,
             props,
@@ -218,12 +230,19 @@ class MultiTouchEngine {
         )
         try {
             val dispId = targetDisplayId
-            if (dispId > 0) {
+            if (dispId >= 0) {
                 setDisplayIdMethod?.invoke(event, dispId)
             }
-            method.invoke(instance, event, INJECT_INPUT_EVENT_MODE_ASYNC)
+            val result = method.invoke(instance, event, INJECT_INPUT_EVENT_MODE_ASYNC)
+            if (result is Boolean && !result) {
+                Log.w(TAG, "injectInputEvent returned false (displayId=$dispId)")
+                lastInjectStatus = "injectInputEvent returned false (displayId=$dispId)"
+            } else {
+                lastInjectStatus = "OK (displayId=$dispId)"
+            }
         } catch (t: Throwable) {
             Log.e(TAG, "injectInputEvent(displayId=$targetDisplayId) failed: ${t.message}")
+            lastInjectStatus = "Error: ${t.message}"
         } finally {
             event.recycle()
         }
