@@ -303,7 +303,11 @@ data class MappingProfile(
     var miniBadgeAlpha: Float = 0.65f,
     var mouseAimToggleKeyCode: Int = InputKeyRegistry.KEY_GRAVE,
     /** 0 = 主屏/镜像投屏, -1 = 自动优先外接扩展屏, >0 = 指定副屏 displayId */
-    var targetDisplayId: Int = 0
+    var targetDisplayId: Int = 0,
+    /** 可选：所属游戏包名（为空表示通用配置） */
+    var gamePackageName: String? = null,
+    /** 可选：适用设备标签（例如 "主屏 · 盖世小鸡 X5"） */
+    var deviceTag: String? = null
 ) {
     fun resolvedIconStyle(): IconStyle = iconStyle ?: IconStyle.XBOX
     fun resolvedDisplayMode(): OverlayDisplayMode = displayMode ?: OverlayDisplayMode.MINI_BADGE
@@ -313,6 +317,25 @@ data class MappingProfile(
     fun resolvedMouseAimToggleKey(): Int =
         if (mouseAimToggleKeyCode != 0) mouseAimToggleKeyCode else InputKeyRegistry.KEY_GRAVE
     fun resolvedTargetDisplayId(): Int = if (targetDisplayId >= -1) targetDisplayId else 0
+
+    fun deepCopy(
+        newName: String,
+        newGamePackageName: String? = gamePackageName,
+        newDeviceTag: String? = deviceTag
+    ): MappingProfile = MappingProfile(
+        id = UUID.randomUUID().toString(),
+        name = newName,
+        nodes = nodes.map { it.copy(id = UUID.randomUUID().toString()) }.toMutableList(),
+        iconStyle = iconStyle,
+        displayMode = displayMode,
+        tuningPreset = tuningPreset,
+        autoHideSeconds = autoHideSeconds,
+        miniBadgeAlpha = miniBadgeAlpha,
+        mouseAimToggleKeyCode = mouseAimToggleKeyCode,
+        targetDisplayId = targetDisplayId,
+        gamePackageName = newGamePackageName,
+        deviceTag = newDeviceTag
+    )
 
     companion object {
         const val DISPLAY_ID_AUTO_EXTERNAL = -1
@@ -400,4 +423,29 @@ data class MappingProfile(
             )
         }
     }
+}
+
+data class DeviceBinding(
+    val deviceKey: String,
+    var deviceLabel: String,
+    var profileId: String,
+    var screenKey: String = ""
+)
+
+data class GameEntry(
+    val packageName: String,
+    var appName: String,
+    /** 该游戏关联的多套配置 ID */
+    var profileIds: MutableList<String> = mutableListOf(),
+    /** 默认配置 ID（当没有命中具体设备记忆时使用） */
+    var defaultProfileId: String? = null,
+    /** 不同设备环境对应的配置记忆 */
+    var deviceBindings: MutableList<DeviceBinding> = mutableListOf(),
+    /** 上次从 App 启动该游戏的时间戳 */
+    var lastLaunchedAt: Long = 0L,
+    /** 上次启动时的设备标签 */
+    var lastDeviceLabel: String? = null
+) {
+    fun safeProfileIds(): MutableList<String> = profileIds
+    fun safeDeviceBindings(): MutableList<DeviceBinding> = deviceBindings
 }
