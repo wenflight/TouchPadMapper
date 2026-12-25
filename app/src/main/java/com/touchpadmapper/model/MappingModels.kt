@@ -149,7 +149,6 @@ enum class GamepadKey(val evdevCode: Int, val label: String) {
     NONE(0, "未绑定");
 
     companion object {
-        const val DISPLAY_ID_AUTO_EXTERNAL = -1
         fun fromEvdevCode(code: Int): GamepadKey? = entries.firstOrNull { it.evdevCode == code }
         fun bindableKeys(): List<GamepadKey> = entries.filter { it != NONE }
     }
@@ -316,6 +315,7 @@ data class MappingProfile(
     fun resolvedTargetDisplayId(): Int = if (targetDisplayId >= -1) targetDisplayId else 0
 
     companion object {
+        const val DISPLAY_ID_AUTO_EXTERNAL = -1
         fun createDefault3DActionPreset(name: String = "3D 手柄动作预设"): MappingProfile {
             return MappingProfile(
                 name = name,
