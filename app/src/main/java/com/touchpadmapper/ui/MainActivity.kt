@@ -1,0 +1,224 @@
+package com.touchpadmapper.ui
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.touchpadmapper.data.ProfileRepository
+import com.touchpadmapper.databinding.ActivityMainBinding
+import com.touchpadmapper.model.MappingProfile
+import com.touchpadmapper.service.MapperOverlayService
+import com.touchpadmapper.shizuku.ShizukuBridge
+import rikka.shizuku.Shizuku
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var repository: ProfileRepository
+    private var profiles: MutableList<MappingProfile> = mutableListOf()
+
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+        if (grantResult == PackageManager.PERMISSION_GRANTED) {
+            ShizukuBridge.bind(this)
+        }
+        refreshStatus()
+    }
+
+    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+        if (ShizukuBridge.isShizukuReady()) {
+            ShizukuBridge.bind(this)
+        }
+        runOnUiThread { refreshStatus() }
+    }
+
+    private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        runOnUiThread { refreshStatus() }
+    }
+
+    private val connectionListener: (Boolean) -> Unit = {
+        runOnUiThread { refreshStatus() }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        repository = ProfileRepository(this)
+        requestNotificationPermissionIfNeeded()
+
+        Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
+        Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+        Shizuku.addBinderDeadListener(binderDeadListener)
+        ShizukuBridge.addConnectionListener(connectionListener)
+
+        setupButtons()
+        refreshProfilesUi()
+        refreshStatus()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (ShizukuBridge.isShizukuReady()) {
+            ShizukuBridge.bind(this)
+        }
+        refreshStatus()
+        refreshProfilesUi()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
+        Shizuku.removeBinderReceivedListener(binderReceivedListener)
+        Shizuku.removeBinderDeadListener(binderDeadListener)
+        ShizukuBridge.removeConnectionListener(connectionListener)
+    }
+
+    private fun setupButtons() {
+        binding.btnRequestShizuku.setOnClickListener {
+            if (!Shizuku.pingBinder()) {
+                Toast.makeText(this, "未检测到运行中的 Shizuku，请先启动 Shizuku", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                ShizukuBridge.bind(this)
+                Toast.makeText(this, "Shizuku 已授权", Toast.LENGTH_SHORT).show()
+            } else {
+                Shizuku.requestPermission(REQ_SHIZUKU)
+            }
+        }
+
+        binding.btnRequestOverlay.setOnClickListener {
+            if (!Settings.canDrawOverlays(this)) {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            } else {
+                Toast.makeText(this, "悬浮窗权限已授予", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        binding.btnDetectGamepad.setOnClickListener {
+            val injector = ShizukuBridge.injector
+            if (injector == null) {
+                Toast.makeText(this, "请先授权并连接 Shizuku 服务", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            try {
+                binding.tvGamepadStatus.text = injector.listGamepadDevices()
+            } catch (t: Throwable) {
+                binding.tvGamepadStatus.text = "检测失败：${t.message}"
+            }
+        }
+
+        binding.btnNewProfile.setOnClickListener {
+            val input = EditText(this).apply { hint = "例如：原神 / 王者荣耀" }
+            AlertDialog.Builder(this)
+                .setTitle("新建游戏映射配置")
+                .setView(input)
+                .setPositiveButton("创建") { _, _ ->
+                    val name = input.text.toString().trim().ifEmpty { "新配置 ${profiles.size + 1}" }
+                    val profile = MappingProfile.createDefault3DActionPreset(name)
+                    repository.saveProfile(profile)
+                    repository.setActiveProfileId(profile.id)
+                    refreshProfilesUi()
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }
+
+        binding.btnStartOverlay.setOnClickListener {
+            if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "请先授予悬浮窗权限", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (ShizukuBridge.injector == null) {
+                Toast.makeText(this, "请先授权 Shizuku 并等待服务连接", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val selectedPos = binding.spinnerProfiles.selectedItemPosition
+            if (selectedPos in profiles.indices) {
+                repository.setActiveProfileId(profiles[selectedPos].id)
+            }
+            val intent = Intent(this, MapperOverlayService::class.java)
+            ContextCompat.startForegroundService(this, intent)
+        }
+
+        binding.btnStopOverlay.setOnClickListener {
+            stopService(Intent(this, MapperOverlayService::class.java))
+            Toast.makeText(this, "已停止映射悬浮窗", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun refreshStatus() {
+        val shizukuRunning = try { Shizuku.pingBinder() } catch (_: Throwable) { false }
+        val shizukuGranted = ShizukuBridge.isShizukuReady()
+        val serviceConnected = ShizukuBridge.injector != null
+        val overlayGranted = Settings.canDrawOverlays(this)
+
+        binding.tvShizukuStatus.text = when {
+            serviceConnected -> "Shizuku 状态：已授权并连接注入服务"
+            shizukuGranted -> "Shizuku 状态：已授权，正在连接服务..."
+            shizukuRunning -> "Shizuku 状态：运行中，待授权"
+            else -> "Shizuku 状态：未运行（请先启动 Shizuku）"
+        }
+
+        binding.tvOverlayStatus.text = if (overlayGranted) {
+            "悬浮窗权限：已授予"
+        } else {
+            "悬浮窗权限：未授予"
+        }
+
+        if (serviceConnected) {
+            try {
+                binding.tvGamepadStatus.text = ShizukuBridge.injector?.listGamepadDevices()
+                    ?: "未检测到物理手柄"
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun refreshProfilesUi() {
+        profiles = repository.loadProfiles()
+        val active = repository.getActiveProfile()
+        val adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            profiles.map { "${it.name} (${it.nodes.size}个键位)" }
+        )
+        binding.spinnerProfiles.adapter = adapter
+        val idx = profiles.indexOfFirst { it.id == active.id }.coerceAtLeast(0)
+        binding.spinnerProfiles.setSelection(idx)
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    REQ_NOTIF
+                )
+            }
+        }
+    }
+
+    companion object {
+        private const val REQ_SHIZUKU = 100
+        private const val REQ_NOTIF = 101
+    }
+}

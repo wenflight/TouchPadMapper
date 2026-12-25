@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.TouchPadMapper" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/brand_primary</item>
+    </style>
+</resources>

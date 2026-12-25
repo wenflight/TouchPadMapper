@@ -1,0 +1,6 @@
+<resources>
+    <color name="brand_primary">#1D4ED8</color>
+    <color name="surface_bg">#F8FAFC</color>
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#475569</color>
+</resources>

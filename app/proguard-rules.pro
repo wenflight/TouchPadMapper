@@ -1,0 +1,2 @@
+-keep class com.touchpadmapper.shizuku.** { *; }
+-keep class com.touchpadmapper.model.** { *; }
