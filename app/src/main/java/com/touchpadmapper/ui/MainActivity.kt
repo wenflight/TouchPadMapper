@@ -327,6 +327,7 @@ class MainActivity : AppCompatActivity() {
         val idx = profiles.indexOfFirst { it.id == active.id }.coerceAtLeast(0)
         binding.spinnerProfiles.setSelection(idx)
         suppressSpinnerCallbacks = false
+        refreshDisplaySpinner()
         syncAppearanceUiFromActive()
     }
 

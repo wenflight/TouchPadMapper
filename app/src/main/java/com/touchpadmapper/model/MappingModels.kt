@@ -316,6 +316,7 @@ data class MappingProfile(
 
     companion object {
         const val DISPLAY_ID_AUTO_EXTERNAL = -1
+
         fun createDefault3DActionPreset(name: String = "3D 手柄动作预设"): MappingProfile {
             return MappingProfile(
                 name = name,
