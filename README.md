@@ -1,37 +1,15 @@
-# TouchPadMapper（手柄触控映射）
+# TouchPadMapper v1.1.0（手柄触控映射）
 
-基于 **Shizuku + evdev + 多点触控注入** 的免 Root 安卓手柄映射工具，专为只支持触屏操作的 3D 动作 / ARPG 手游设计。
+基于 **Shizuku + evdev + 多点触控注入** 的免 Root 安卓手柄映射工具，支持游戏内实时可视化编辑与 Xbox / PlayStation / Switch 按键标志切换。
 
-## 核心特性
+## v1.1.0 新增功能
 
-- **免 Root 原生多点触控**：通过 Shizuku `UserService` 调用 `InputManagerGlobal.injectInputEvent`（兼容 Android 8–16），支持最多 10 指并发。
-- **后台稳定读取手柄**：在 Shizuku 进程内直接读取 `/dev/input/event*` 原始事件，前台全屏运行游戏时不会被抢占焦点，并自动通过 `getevent -p` 校准摇杆轴范围。
-- **完整 3D 动作映射**：
-  - 按键点击 / 长按（支持 A/B/X/Y、LB/RB、LT/RT、L3/R3、方向键）
-  - 左摇杆虚拟轮盘（先中心落点再拖拽，适配浮动摇杆，支持死区与半径调节）
-  - 右摇杆 3D 视角平滑滑动（60Hz 相对位移 + 到达边界自动无缝重置，支持无限 360° 转向与灵敏度调节）
-- **悬浮窗可视化编辑**：进入游戏后点击悬浮球 `🎮` 切换编辑模式，直接拖拽摆放键位，点按节点可改键或调灵敏度。
+- **游戏内实时添加 / 删除 / 调整**：点按悬浮球 `🎮` 展开顶部工具栏，支持随时 `+按键`、`+左摇杆`、`+右视角`；直接拖拽节点调整坐标，拖入底部红色「拖到此处删除」区域即可快速删除；点按节点可改键、调半径、死区、右摇杆灵敏度及反转 Y 轴，修改实时生效。
+- **两种不挡画面显示模式**：
+  - **最小化小图标**：游玩时自动收缩为紧凑半透明按键小徽标与细虚线轮盘，方便随时核对映射位置是否对准。
+  - **自动隐藏**：退出编辑后保持显示 `2–15` 秒（可自定义），随后平滑淡出隐藏；游玩中**长按悬浮球**可随时临时预览 3 秒。
+- **三平台按键标志**：支持在主界面或游戏内「外观/隐藏」弹窗实时切换 **Xbox（A/B/X/Y）**、**PlayStation（✕/○/□/△/L1/R1）**、**Switch（B/A/Y/X/L/R/ZL/ZR）** 图标与配色。
 
 ## GitHub Actions 自动打包 APK
 
-1. 在 GitHub 创建一个新仓库，将本工程根目录推送上去：
-   ```bash
-   git init
-   git add .
-   git commit -m "Initial commit: TouchPadMapper"
-   git branch -M main
-   git remote add origin https://github.com/<你的用户名>/<仓库名>.git
-   git push -u origin main
-   ```
-2. 打开仓库的 **Actions** 页面，等待 `Build Android APK` 工作流跑完（约 1–2 分钟）。
-3. 在工作流底部的 **Artifacts** 中下载 `TouchPadMapper-debug-apk` 解压即可安装。
-
-## 手机端使用步骤
-
-1. 启动 **Shizuku**（无线调试激活）。
-2. 连接蓝牙或有线手柄（Xbox / Switch Pro / DualSense / 飞智 / 盖世小鸡等标准 HID 手柄）。
-3. 打开 **手柄触控映射**，依次点击 **授权 Shizuku** 和 **悬浮窗权限**。
-4. 点击 **刷新手柄列表** 确认已识别到 `/dev/input/eventX` 手柄设备。
-5. 点击 **启动映射悬浮窗**，切入游戏后点击屏幕左侧 `🎮` 悬浮球进入编辑模式，把键位拖到对应按钮上再点 **完成** 即可开玩。
-
-> **ColorOS / 氧OS / MIUI 提示**：建议将本应用加入后台电池优化白名单并锁定后台；如遇到系统拦截模拟触控，请在开发者选项中开启「禁用权限监控」或「允许模拟点击」。
+将本目录覆盖推送到 GitHub 仓库 `main` 分支后，在 **Actions → Build Android APK** 下载 `TouchPadMapper-debug-apk` 即可安装。

@@ -10,12 +10,6 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.hypot
 import kotlin.math.min
 
-/**
- * Translates raw evdev gamepad events into concurrent multi-touch screen gestures:
- * - BUTTON: press/hold/release at normalized screen coordinates
- * - LEFT_STICK: virtual wheel with anchor-down + radial drag + deadzone
- * - RIGHT_STICK_CAMERA: 60Hz relative camera pan with automatic boundary recenter
- */
 class MappingEngine(
     private val touchEngine: MultiTouchEngine
 ) : GamepadEventListener {
@@ -27,19 +21,16 @@ class MappingEngine(
     @Volatile
     private var screenH: Int = 1080
 
-    // Normalized stick states in [-1, 1]
     @Volatile private var leftX = 0f
     @Volatile private var leftY = 0f
     @Volatile private var rightX = 0f
     @Volatile private var rightY = 0f
 
-    // Trigger & D-Pad digital threshold tracking
     private var ltPressed = false
     private var rtPressed = false
     private var hatX = 0
     private var hatY = 0
 
-    // Right-stick camera virtual finger cursor
     private var camActive = false
     private var camCurX = 0f
     private var camCurY = 0f
@@ -79,9 +70,7 @@ class MappingEngine(
             EvdevGamepadReader.ABS_X -> leftX = cal.normalizeSigned(value)
             EvdevGamepadReader.ABS_Y -> leftY = cal.normalizeSigned(value)
 
-            // Xbox / Switch / DualSense right stick mappings
             EvdevGamepadReader.ABS_Z -> {
-                // On Xbox Bluetooth, ABS_Z is Right-X; on USB Xbox it can be LT (0..255/1023)
                 if (cal.max >= 32767) {
                     rightX = cal.normalizeSigned(value)
                 } else {
@@ -184,7 +173,6 @@ class MappingEngine(
         val ty = (cy + dirY * scale * radius).coerceIn(1f, screenH - 1f)
 
         if (!touchEngine.isPointerActive(node.id)) {
-            // Anchor down at wheel center first so in-game floating joysticks lock properly
             touchEngine.pointerDown(node.id, cx, cy)
         }
         touchEngine.pointerMove(node.id, tx, ty)
@@ -223,7 +211,6 @@ class MappingEngine(
         val distFromCenter = hypot((nextX - cx).toDouble(), (nextY - cy).toDouble()).toFloat()
 
         if (distFromCenter > maxRadius || nextX <= 5f || nextX >= screenW - 5f || nextY <= 5f || nextY >= screenH - 5f) {
-            // Seamlessly lift and re-anchor at center for infinite 360-degree camera panning
             touchEngine.pointerUp(node.id)
             camCurX = cx
             camCurY = cy

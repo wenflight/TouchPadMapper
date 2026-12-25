@@ -6,10 +6,6 @@ import com.google.gson.Gson
 import com.touchpadmapper.model.MappingProfile
 import kotlin.system.exitProcess
 
-/**
- * Runs inside the privileged Shizuku UserService process (shell UID 2000).
- * Reads raw gamepad events via evdev and injects concurrent multi-touch MotionEvents.
- */
 @Keep
 class TouchInjectorService : ITouchInjector.Stub() {
 

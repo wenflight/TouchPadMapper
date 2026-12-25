@@ -41,11 +41,6 @@ interface GamepadEventListener {
     fun onAxisEvent(axisCode: Int, value: Int, calibration: AxisCalibration?)
 }
 
-/**
- * Reads raw Linux input_event structs directly from /dev/input/event* inside the Shizuku shell process.
- * Shell (UID 2000) belongs to the `input` group on Android, enabling sub-millisecond capture even
- * while a fullscreen game owns window focus.
- */
 class EvdevGamepadReader(
     private val listener: GamepadEventListener
 ) {
@@ -80,10 +75,9 @@ class EvdevGamepadReader(
             val nameMatch = Regex("name:\\s+\"([^\"]+)\"").find(output)
             val name = nameMatch?.groupValues?.get(1) ?: path
 
-            // Identify gamepads by presence of BTN_SOUTH (0130) or BTN_EAST (0131) or joystick ABS_X/Y + gamepad keywords
             val hasGamepadButtons = output.contains("0130") || output.contains("0131") ||
                 output.contains("0133") || output.contains("0134")
-            val isTouchscreen = output.contains("0035") && output.contains("0036") // ABS_MT_POSITION_X/Y
+            val isTouchscreen = output.contains("0035") && output.contains("0036")
             if (!hasGamepadButtons || isTouchscreen) {
                 return null
             }
@@ -149,7 +143,6 @@ class EvdevGamepadReader(
 
                         when (type) {
                             EV_KEY -> {
-                                // value: 0 = release, 1 = press, 2 = repeat
                                 if (value == 0 || value == 1) {
                                     listener.onKeyEvent(code, value == 1)
                                 }
@@ -191,15 +184,14 @@ class EvdevGamepadReader(
         const val EV_KEY = 0x01
         const val EV_ABS = 0x03
 
-        // Standard Linux ABS codes
         const val ABS_X = 0x00
         const val ABS_Y = 0x01
-        const val ABS_Z = 0x02      // Often LT on Xbox or Right-X on some HID pads
-        const val ABS_RX = 0x03     // Often Right-X
-        const val ABS_RY = 0x04     // Often Right-Y
-        const val ABS_RZ = 0x05     // Often RT on Xbox or Right-Y on some HID pads
-        const val ABS_GAS = 0x09    // RT on Xbox One S / Series Bluetooth
-        const val ABS_BRAKE = 0x0A  // LT on Xbox One S / Series Bluetooth
+        const val ABS_Z = 0x02
+        const val ABS_RX = 0x03
+        const val ABS_RY = 0x04
+        const val ABS_RZ = 0x05
+        const val ABS_GAS = 0x09
+        const val ABS_BRAKE = 0x0A
         const val ABS_HAT0X = 0x10
         const val ABS_HAT0Y = 0x11
     }

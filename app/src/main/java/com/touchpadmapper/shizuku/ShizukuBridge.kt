@@ -8,9 +8,6 @@ import android.os.IBinder
 import com.touchpadmapper.BuildConfig
 import rikka.shizuku.Shizuku
 
-/**
- * Manages binding and lifecycle of the Shizuku UserService (ITouchInjector).
- */
 object ShizukuBridge {
 
     @Volatile

@@ -8,11 +8,6 @@ import android.view.InputEvent
 import android.view.MotionEvent
 import java.lang.reflect.Method
 
-/**
- * Thread-safe multi-touch MotionEvent synthesizer that injects up to 10 concurrent
- * virtual fingers through Android's hidden InputManagerGlobal / InputManager API
- * (requires shell / INJECT_EVENTS via Shizuku).
- */
 class MultiTouchEngine {
 
     private data class ActivePointer(
@@ -36,7 +31,6 @@ class MultiTouchEngine {
 
     @SuppressLint("PrivateApi")
     private fun initInjector() {
-        // Android 14+ (API 34+) moved injectInputEvent to InputManagerGlobal.
         val candidateClasses = listOf(
             "android.hardware.input.InputManagerGlobal",
             "android.hardware.input.InputManager"

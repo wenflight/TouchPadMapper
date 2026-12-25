@@ -7,8 +7,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.SeekBar
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -16,7 +19,9 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.touchpadmapper.data.ProfileRepository
 import com.touchpadmapper.databinding.ActivityMainBinding
+import com.touchpadmapper.model.IconStyle
 import com.touchpadmapper.model.MappingProfile
+import com.touchpadmapper.model.OverlayDisplayMode
 import com.touchpadmapper.service.MapperOverlayService
 import com.touchpadmapper.shizuku.ShizukuBridge
 import rikka.shizuku.Shizuku
@@ -26,6 +31,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var repository: ProfileRepository
     private var profiles: MutableList<MappingProfile> = mutableListOf()
+    private var suppressSpinnerCallbacks = false
 
     private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
         if (grantResult == PackageManager.PERMISSION_GRANTED) {
@@ -62,6 +68,7 @@ class MainActivity : AppCompatActivity() {
         Shizuku.addBinderDeadListener(binderDeadListener)
         ShizukuBridge.addConnectionListener(connectionListener)
 
+        setupAppearanceSpinners()
         setupButtons()
         refreshProfilesUi()
         refreshStatus()
@@ -82,6 +89,63 @@ class MainActivity : AppCompatActivity() {
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
         Shizuku.removeBinderDeadListener(binderDeadListener)
         ShizukuBridge.removeConnectionListener(connectionListener)
+    }
+
+    private fun setupAppearanceSpinners() {
+        binding.spinnerIconStyle.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            IconStyle.entries.map { it.displayName }
+        )
+        binding.spinnerDisplayMode.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            OverlayDisplayMode.entries.map { it.displayName }
+        )
+
+        binding.spinnerProfiles.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (suppressSpinnerCallbacks || position !in profiles.indices) return
+                repository.setActiveProfileId(profiles[position].id)
+                syncAppearanceUiFromActive()
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        binding.spinnerIconStyle.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (suppressSpinnerCallbacks) return
+                val active = repository.getActiveProfile()
+                active.iconStyle = IconStyle.entries[position]
+                repository.saveProfile(active)
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        binding.spinnerDisplayMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (suppressSpinnerCallbacks) return
+                val active = repository.getActiveProfile()
+                active.displayMode = OverlayDisplayMode.entries[position]
+                repository.saveProfile(active)
+                updateAutoHideVisibility(active.resolvedDisplayMode())
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        binding.seekAutoHideSeconds.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                val sec = progress.coerceAtLeast(2)
+                binding.tvAutoHideSeconds.text = "自动隐藏倒计时：${sec} 秒"
+                if (fromUser) {
+                    val active = repository.getActiveProfile()
+                    active.autoHideSeconds = sec
+                    repository.saveProfile(active)
+                }
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
     }
 
     private fun setupButtons() {
@@ -191,6 +255,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshProfilesUi() {
+        suppressSpinnerCallbacks = true
         profiles = repository.loadProfiles()
         val active = repository.getActiveProfile()
         val adapter = ArrayAdapter(
@@ -201,6 +266,26 @@ class MainActivity : AppCompatActivity() {
         binding.spinnerProfiles.adapter = adapter
         val idx = profiles.indexOfFirst { it.id == active.id }.coerceAtLeast(0)
         binding.spinnerProfiles.setSelection(idx)
+        suppressSpinnerCallbacks = false
+        syncAppearanceUiFromActive()
+    }
+
+    private fun syncAppearanceUiFromActive() {
+        suppressSpinnerCallbacks = true
+        val active = repository.getActiveProfile()
+        binding.spinnerIconStyle.setSelection(active.resolvedIconStyle().ordinal)
+        binding.spinnerDisplayMode.setSelection(active.resolvedDisplayMode().ordinal)
+        val sec = active.resolvedAutoHideSeconds()
+        binding.seekAutoHideSeconds.progress = sec
+        binding.tvAutoHideSeconds.text = "自动隐藏倒计时：${sec} 秒"
+        updateAutoHideVisibility(active.resolvedDisplayMode())
+        suppressSpinnerCallbacks = false
+    }
+
+    private fun updateAutoHideVisibility(mode: OverlayDisplayMode) {
+        val show = mode == OverlayDisplayMode.AUTO_HIDE
+        binding.tvAutoHideSeconds.visibility = if (show) View.VISIBLE else View.GONE
+        binding.seekAutoHideSeconds.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     private fun requestNotificationPermissionIfNeeded() {

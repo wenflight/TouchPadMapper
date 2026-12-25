@@ -14,14 +14,20 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -29,9 +35,11 @@ import androidx.core.app.NotificationCompat
 import com.touchpadmapper.R
 import com.touchpadmapper.data.ProfileRepository
 import com.touchpadmapper.model.GamepadKey
+import com.touchpadmapper.model.IconStyle
 import com.touchpadmapper.model.MappingNode
 import com.touchpadmapper.model.MappingProfile
 import com.touchpadmapper.model.MappingType
+import com.touchpadmapper.model.OverlayDisplayMode
 import com.touchpadmapper.overlay.OverlayEditorView
 import com.touchpadmapper.shizuku.ShizukuBridge
 import com.touchpadmapper.ui.MainActivity
@@ -43,15 +51,26 @@ class MapperOverlayService : Service() {
     private lateinit var repository: ProfileRepository
     private lateinit var activeProfile: MappingProfile
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val autoHideRunnable = Runnable {
+        if (!isEditMode) {
+            canvasView?.animate()?.alpha(0f)?.setDuration(250L)?.withEndAction {
+                if (!isEditMode) {
+                    canvasView?.visibility = View.GONE
+                    canvasView?.alpha = 1f
+                }
+            }?.start()
+        }
+    }
+
     private var canvasView: OverlayEditorView? = null
     private var canvasParams: WindowManager.LayoutParams? = null
 
-    private var toolbarView: LinearLayout? = null
+    private var toolbarContainer: HorizontalScrollView? = null
     private var floatingBubble: TextView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
 
     private var isEditMode = false
-    private var showHintsInPlayMode = true
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -65,6 +84,7 @@ class MapperOverlayService : Service() {
         setupOverlayCanvas()
         setupFloatingBubble()
         startShizukuCapture()
+        applyPlayModeVisuals()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -73,21 +93,23 @@ class MapperOverlayService : Service() {
             return START_NOT_STICKY
         }
         activeProfile = repository.getActiveProfile()
-        canvasView?.nodes = activeProfile.nodes
-        canvasView?.invalidate()
+        applyProfileToCanvas()
         syncConfigToShizuku()
+        if (!isEditMode) {
+            applyPlayModeVisuals()
+        }
         return START_STICKY
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // Re-sync screen dimensions when rotating between portrait and landscape
         syncConfigToShizuku()
         canvasView?.invalidate()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        cancelAutoHide()
         try {
             ShizukuBridge.injector?.stopCapture()
         } catch (_: Throwable) {
@@ -121,7 +143,7 @@ class MapperOverlayService : Service() {
         return NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("手柄映射运行中")
-            .setContentText("当前配置：${activeProfile.name}")
+            .setContentText("点按悬浮球编辑键位 · 长按悬浮球临时查看位置")
             .setContentIntent(openIntent)
             .addAction(0, "停止", stopIntent)
             .setOngoing(true)
@@ -135,9 +157,17 @@ class MapperOverlayService : Service() {
             onNodesMoved = {
                 repository.saveProfile(activeProfile)
                 syncConfigToShizuku()
+            },
+            onNodeDeleted = { node ->
+                activeProfile.nodes.removeAll { it.id == node.id }
+                repository.saveProfile(activeProfile)
+                syncConfigToShizuku()
+                canvasView?.invalidate()
+                Toast.makeText(this, "已删除映射节点", Toast.LENGTH_SHORT).show()
             }
         )
-        view.nodes = activeProfile.nodes
+        canvasView = view
+        applyProfileToCanvas()
         view.editMode = false
 
         val params = WindowManager.LayoutParams(
@@ -150,25 +180,34 @@ class MapperOverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         )
-        canvasView = view
         canvasParams = params
         windowManager.addView(view, params)
+    }
+
+    private fun applyProfileToCanvas() {
+        canvasView?.let { v ->
+            v.nodes = activeProfile.nodes
+            v.iconStyle = activeProfile.resolvedIconStyle()
+            v.miniBadgeMode = activeProfile.resolvedDisplayMode() == OverlayDisplayMode.MINI_BADGE
+            v.badgeAlpha = activeProfile.resolvedMiniBadgeAlpha()
+            v.invalidate()
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun setupFloatingBubble() {
         val bubble = TextView(this).apply {
             text = "🎮"
-            textSize = 20f
+            textSize = 18f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.argb(190, 30, 41, 59))
+                setColor(Color.argb(185, 15, 23, 42))
                 setStroke(3, Color.argb(220, 56, 189, 248))
             }
         }
-        val sizePx = (48 * resources.displayMetrics.density).toInt()
+        val sizePx = (44 * resources.displayMetrics.density).toInt()
         val params = WindowManager.LayoutParams(
             sizePx,
             sizePx,
@@ -177,8 +216,8 @@ class MapperOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 24
-            y = 160
+            x = 20
+            y = 140
         }
 
         var initX = 0
@@ -186,6 +225,14 @@ class MapperOverlayService : Service() {
         var downRawX = 0f
         var downRawY = 0f
         var dragging = false
+        var longPressTriggered = false
+
+        val longPressRunnable = Runnable {
+            if (!dragging && !isEditMode) {
+                longPressTriggered = true
+                peekMappingOverlay()
+            }
+        }
 
         bubble.setOnTouchListener { _, event ->
             when (event.actionMasked) {
@@ -195,19 +242,25 @@ class MapperOverlayService : Service() {
                     downRawX = event.rawX
                     downRawY = event.rawY
                     dragging = false
+                    longPressTriggered = false
+                    mainHandler.postDelayed(longPressRunnable, 450L)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - downRawX).toInt()
                     val dy = (event.rawY - downRawY).toInt()
-                    if (abs(dx) > 10 || abs(dy) > 10) dragging = true
+                    if (abs(dx) > 10 || abs(dy) > 10) {
+                        dragging = true
+                        mainHandler.removeCallbacks(longPressRunnable)
+                    }
                     params.x = initX + dx
                     params.y = initY + dy
                     windowManager.updateViewLayout(bubble, params)
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!dragging) {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    if (!dragging && !longPressTriggered) {
                         toggleEditMode()
                     }
                     true
@@ -221,13 +274,29 @@ class MapperOverlayService : Service() {
         windowManager.addView(bubble, params)
     }
 
+    /** Long-pressing the floating bubble peeks the mapping positions for 3 seconds. */
+    private fun peekMappingOverlay() {
+        val view = canvasView ?: return
+        cancelAutoHide()
+        view.animate().cancel()
+        view.alpha = 1f
+        view.visibility = View.VISIBLE
+        view.invalidate()
+        Toast.makeText(this, "临时预览键位（3秒后恢复）", Toast.LENGTH_SHORT).show()
+        if (activeProfile.resolvedDisplayMode() == OverlayDisplayMode.AUTO_HIDE) {
+            mainHandler.postDelayed(autoHideRunnable, 3000L)
+        }
+    }
+
     private fun toggleEditMode() {
         isEditMode = !isEditMode
         val view = canvasView ?: return
         val params = canvasParams ?: return
 
+        cancelAutoHide()
+        view.animate().cancel()
+        view.alpha = 1f
         view.editMode = isEditMode
-        view.visibility = if (isEditMode || showHintsInPlayMode) View.VISIBLE else View.GONE
 
         params.flags = if (isEditMode) {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -242,33 +311,71 @@ class MapperOverlayService : Service() {
         windowManager.updateViewLayout(view, params)
 
         if (isEditMode) {
+            view.visibility = View.VISIBLE
             showEditorToolbar()
         } else {
             hideEditorToolbar()
             repository.saveProfile(activeProfile)
             syncConfigToShizuku()
+            applyPlayModeVisuals()
         }
     }
 
+    private fun applyPlayModeVisuals() {
+        val view = canvasView ?: return
+        cancelAutoHide()
+        view.animate().cancel()
+        view.alpha = 1f
+
+        when (activeProfile.resolvedDisplayMode()) {
+            OverlayDisplayMode.MINI_BADGE -> {
+                view.miniBadgeMode = true
+                view.badgeAlpha = activeProfile.resolvedMiniBadgeAlpha()
+                view.visibility = View.VISIBLE
+                view.invalidate()
+            }
+            OverlayDisplayMode.AUTO_HIDE -> {
+                view.miniBadgeMode = false
+                view.badgeAlpha = 0.7f
+                view.visibility = View.VISIBLE
+                view.invalidate()
+                val delayMs = activeProfile.resolvedAutoHideSeconds() * 1000L
+                mainHandler.postDelayed(autoHideRunnable, delayMs)
+            }
+            OverlayDisplayMode.ALWAYS_SHOW -> {
+                view.miniBadgeMode = false
+                view.badgeAlpha = activeProfile.resolvedMiniBadgeAlpha()
+                view.visibility = View.VISIBLE
+                view.invalidate()
+            }
+        }
+    }
+
+    private fun cancelAutoHide() {
+        mainHandler.removeCallbacks(autoHideRunnable)
+    }
+
     private fun showEditorToolbar() {
-        if (toolbarView != null) return
+        if (toolbarContainer != null) return
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(16, 10, 16, 10)
+            setPadding(12, 8, 12, 8)
             background = GradientDrawable().apply {
                 cornerRadius = 28f
-                setColor(Color.argb(220, 15, 23, 42))
+                setColor(Color.argb(230, 15, 23, 42))
+                setStroke(2, Color.argb(160, 56, 189, 248))
             }
         }
 
-        fun addBarButton(label: String, onClick: () -> Unit) {
+        fun addBarButton(label: String, textColor: Int = Color.WHITE, onClick: () -> Unit) {
             val btn = Button(this).apply {
                 text = label
                 textSize = 12f
-                setTextColor(Color.WHITE)
+                isAllCaps = false
+                setTextColor(textColor)
                 setBackgroundColor(Color.TRANSPARENT)
-                setPadding(18, 8, 18, 8)
+                setPadding(16, 6, 16, 6)
                 minWidth = 0
                 minimumWidth = 0
                 setOnClickListener { onClick() }
@@ -277,19 +384,28 @@ class MapperOverlayService : Service() {
         }
 
         addBarButton("+按键") {
-            activeProfile.nodes.add(
-                MappingNode(type = MappingType.BUTTON, key = GamepadKey.A, normX = 0.5f, normY = 0.5f)
+            val newNode = MappingNode(
+                type = MappingType.BUTTON,
+                key = nextUnusedKey(),
+                normX = 0.5f,
+                normY = 0.5f
             )
+            activeProfile.nodes.add(newNode)
+            repository.saveProfile(activeProfile)
+            syncConfigToShizuku()
             canvasView?.invalidate()
+            showNodeConfigDialog(newNode)
         }
         addBarButton("+左摇杆") {
             if (activeProfile.nodes.none { it.type == MappingType.LEFT_STICK }) {
                 activeProfile.nodes.add(
                     MappingNode(type = MappingType.LEFT_STICK, normX = 0.2f, normY = 0.7f)
                 )
+                repository.saveProfile(activeProfile)
+                syncConfigToShizuku()
                 canvasView?.invalidate()
             } else {
-                Toast.makeText(this, "已存在左摇杆节点", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已存在左摇杆节点，可直接拖动调整", Toast.LENGTH_SHORT).show()
             }
         }
         addBarButton("+右视角") {
@@ -297,24 +413,26 @@ class MapperOverlayService : Service() {
                 activeProfile.nodes.add(
                     MappingNode(type = MappingType.RIGHT_STICK_CAMERA, normX = 0.65f, normY = 0.45f)
                 )
+                repository.saveProfile(activeProfile)
+                syncConfigToShizuku()
                 canvasView?.invalidate()
             } else {
-                Toast.makeText(this, "已存在右视角节点", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已存在右视角节点，可直接拖动调整", Toast.LENGTH_SHORT).show()
             }
         }
-        addBarButton(if (showHintsInPlayMode) "隐藏提示" else "显示提示") {
-            showHintsInPlayMode = !showHintsInPlayMode
-            Toast.makeText(
-                this,
-                if (showHintsInPlayMode) "游玩时显示半透明提示" else "游玩时完全隐藏键位",
-                Toast.LENGTH_SHORT
-            ).show()
+        addBarButton("外观/隐藏", Color.rgb(125, 211, 252)) {
+            showAppearanceDialog()
         }
-        addBarButton("完成") {
+        addBarButton("完成", Color.rgb(74, 222, 128)) {
             toggleEditMode()
         }
-        addBarButton("关闭") {
+        addBarButton("退出", Color.rgb(248, 113, 113)) {
             stopSelf()
+        }
+
+        val scroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(bar)
         }
 
         val params = WindowManager.LayoutParams(
@@ -325,27 +443,139 @@ class MapperOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = 32
+            y = 24
         }
-        toolbarView = bar
-        windowManager.addView(bar, params)
+        toolbarContainer = scroll
+        windowManager.addView(scroll, params)
     }
 
     private fun hideEditorToolbar() {
-        toolbarView?.let {
+        toolbarContainer?.let {
             try { windowManager.removeView(it) } catch (_: Throwable) {}
         }
-        toolbarView = null
+        toolbarContainer = null
+    }
+
+    private fun nextUnusedKey(): GamepadKey {
+        val used = activeProfile.nodes
+            .filter { it.type == MappingType.BUTTON }
+            .map { it.key }
+            .toSet()
+        return GamepadKey.bindableKeys().firstOrNull { it !in used } ?: GamepadKey.A
+    }
+
+    private fun showAppearanceDialog() {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(44, 24, 44, 12)
+        }
+
+        // 1. Icon Style (Xbox / PS / Switch)
+        container.addView(TextView(this).apply {
+            text = "按键标志风格"
+            textSize = 14f
+        })
+        val styleGroup = RadioGroup(this)
+        val styles = IconStyle.entries
+        styles.forEachIndexed { idx, style ->
+            val rb = RadioButton(this).apply {
+                id = 1000 + idx
+                text = style.displayName
+                isChecked = style == activeProfile.resolvedIconStyle()
+            }
+            styleGroup.addView(rb)
+        }
+        container.addView(styleGroup)
+
+        // 2. Display Mode (Mini-Badge / Auto-Hide / Always Show)
+        container.addView(TextView(this).apply {
+            text = "\n游玩时悬浮窗显示方式"
+            textSize = 14f
+        })
+        val modeGroup = RadioGroup(this)
+        val modes = OverlayDisplayMode.entries
+        modes.forEachIndexed { idx, mode ->
+            val rb = RadioButton(this).apply {
+                id = 2000 + idx
+                text = mode.displayName
+                isChecked = mode == activeProfile.resolvedDisplayMode()
+            }
+            modeGroup.addView(rb)
+        }
+        container.addView(modeGroup)
+
+        // 3. Auto-Hide Seconds (2..15s)
+        var selectedSeconds = activeProfile.resolvedAutoHideSeconds()
+        val secLabel = TextView(this).apply {
+            text = "\n自动隐藏倒计时：${selectedSeconds} 秒"
+        }
+        val secSeek = SeekBar(this).apply {
+            max = 15
+            progress = selectedSeconds.coerceIn(2, 15)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    selectedSeconds = p.coerceAtLeast(2)
+                    secLabel.text = "\n自动隐藏倒计时：${selectedSeconds} 秒"
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        container.addView(secLabel)
+        container.addView(secSeek)
+
+        // 4. Mini-Badge Opacity (20%..100%)
+        var selectedAlphaPct = (activeProfile.resolvedMiniBadgeAlpha() * 100).toInt()
+        val alphaLabel = TextView(this).apply {
+            text = "\n小图标/提示透明度：${selectedAlphaPct}%"
+        }
+        val alphaSeek = SeekBar(this).apply {
+            max = 100
+            progress = selectedAlphaPct.coerceIn(20, 100)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    selectedAlphaPct = p.coerceAtLeast(20)
+                    alphaLabel.text = "\n小图标/提示透明度：${selectedAlphaPct}%"
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        container.addView(alphaLabel)
+        container.addView(alphaSeek)
+
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("悬浮窗外观与隐藏设置")
+            .setView(container)
+            .setPositiveButton("应用并保存") { _, _ ->
+                val styleIdx = (styleGroup.checkedRadioButtonId - 1000).coerceIn(0, styles.lastIndex)
+                val modeIdx = (modeGroup.checkedRadioButtonId - 2000).coerceIn(0, modes.lastIndex)
+                activeProfile.iconStyle = styles[styleIdx]
+                activeProfile.displayMode = modes[modeIdx]
+                activeProfile.autoHideSeconds = selectedSeconds
+                activeProfile.miniBadgeAlpha = selectedAlphaPct / 100f
+                repository.saveProfile(activeProfile)
+                applyProfileToCanvas()
+            }
+            .setNegativeButton("取消", null)
+            .create()
+
+        dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        dialog.show()
     }
 
     private fun showNodeConfigDialog(node: MappingNode) {
+        val style = activeProfile.resolvedIconStyle()
         val builder = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
         when (node.type) {
             MappingType.BUTTON -> {
                 val keys = GamepadKey.bindableKeys()
-                val labels = keys.map { it.label }.toTypedArray()
+                val labels = keys.map { k ->
+                    val styled = style.labelFor(k)
+                    if (styled == k.label) styled else "$styled  (标准 ${k.label})"
+                }.toTypedArray()
                 val checked = keys.indexOf(node.key).coerceAtLeast(0)
-                builder.setTitle("选择绑定的手柄按键")
+                builder.setTitle("绑定手柄按键（${style.displayName}）")
                     .setSingleChoiceItems(labels, checked) { dialog, which ->
                         val updated = node.copy(key = keys[which])
                         val idx = activeProfile.nodes.indexOfFirst { it.id == node.id }
@@ -389,9 +619,28 @@ class MapperOverlayService : Service() {
                 container.addView(radiusLabel)
                 container.addView(radiusSeek)
 
+                val dzLabel = TextView(this).apply {
+                    text = "\n摇杆死区：${(node.deadzone * 100).toInt()}%"
+                }
+                val dzSeek = SeekBar(this).apply {
+                    max = 40
+                    progress = (node.deadzone * 100).toInt().coerceIn(5, 40)
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                            val clamped = p.coerceAtLeast(5)
+                            node.deadzone = clamped / 100f
+                            dzLabel.text = "\n摇杆死区：$clamped%"
+                        }
+                        override fun onStartTrackingTouch(sb: SeekBar?) {}
+                        override fun onStopTrackingTouch(sb: SeekBar?) {}
+                    })
+                }
+                container.addView(dzLabel)
+                container.addView(dzSeek)
+
                 if (node.type == MappingType.RIGHT_STICK_CAMERA) {
                     val sensLabel = TextView(this).apply {
-                        text = "视角灵敏度：${node.sensitivity.toInt()}"
+                        text = "\n视角灵敏度：${node.sensitivity.toInt()}"
                     }
                     val sensSeek = SeekBar(this).apply {
                         max = 80
@@ -400,14 +649,20 @@ class MapperOverlayService : Service() {
                             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                                 val clamped = p.coerceAtLeast(5)
                                 node.sensitivity = clamped.toFloat()
-                                sensLabel.text = "视角灵敏度：$clamped"
+                                sensLabel.text = "\n视角灵敏度：$clamped"
                             }
                             override fun onStartTrackingTouch(sb: SeekBar?) {}
                             override fun onStopTrackingTouch(sb: SeekBar?) {}
                         })
                     }
+                    val invertCheck = CheckBox(this).apply {
+                        text = "反转 Y 轴视角"
+                        isChecked = node.invertY
+                        setOnCheckedChangeListener { _, checked -> node.invertY = checked }
+                    }
                     container.addView(sensLabel)
                     container.addView(sensSeek)
+                    container.addView(invertCheck)
                 }
 
                 builder.setTitle(
@@ -457,7 +712,7 @@ class MapperOverlayService : Service() {
             val ok = injector.startCapture(json, w, h)
             Toast.makeText(
                 this,
-                if (ok) "手柄映射已启动，点击悬浮球可编辑键位" else "未检测到物理手柄，连接后请重启服务",
+                if (ok) "手柄映射已启动：点悬浮球编辑，长按预览位置" else "未检测到物理手柄，连接后请重启服务",
                 Toast.LENGTH_SHORT
             ).show()
         } catch (t: Throwable) {
