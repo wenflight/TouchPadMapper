@@ -35,3 +35,43 @@ jobs:
           name: TouchPadMapper-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Build Signed Release APK
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "No release keystore secret configured; skipping signed release build."
+            exit 0
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/touchpadmapper-release.jks"
+          trap 'rm -f "$KEYSTORE_PATH"' EXIT
+
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+          export RELEASE_STORE_FILE="$KEYSTORE_PATH"
+
+          gradle assembleRelease --stacktrace
+
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "Expected signed release APK not found: $APK_PATH"
+            exit 1
+          fi
+
+          APKSIGNER="$(ls -1 "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
+
+          echo "RELEASE_BUILT=true" >> "$GITHUB_ENV"
+
+      - name: Upload Release APK
+        if: env.RELEASE_BUILT == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: TouchPadMapper-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
