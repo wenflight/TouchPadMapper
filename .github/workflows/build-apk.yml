@@ -3,9 +3,19 @@ name: Build Android APK
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional tag to publish as GitHub Release (e.g. v1.5.1)'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -75,3 +85,53 @@ jobs:
           name: TouchPadMapper-release-apk
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: env.RELEASE_BUILT == 'true' && (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="$INPUT_TAG"
+          fi
+
+          RELEASE_APK="TouchPadMapper-${TAG}-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$RELEASE_APK"
+
+          APK_SHA256="$(sha256sum "$RELEASE_APK" | awk '{print $1}')"
+          APKSIGNER="$(ls -1 "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          CERT_SHA256="$("$APKSIGNER" verify --print-certs "$RELEASE_APK" | grep -i 'SHA-256 digest' | head -n 1 | awk -F': ' '{print $2}')"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          cat > "$NOTES_FILE" <<EOF
+          ## TouchPadMapper ${TAG}（正式签名版）
+
+          > **首次切换正式版提示**：若此前安装过旧的 Debug 测试包（如 \`v1.5.0\` 或早期 Debug 版 \`v1.5.1\`），因签名不同，**首次安装正式版请先卸载旧版**；此后所有正式版均可直接覆盖升级。
+
+          ### 构建与签名信息
+          - **构建类型**：正式 Release 包（\`assembleRelease\`，\`BuildConfig.DEBUG = false\`）
+          - **签名方案**：持久正式签名密钥（V1 + V2 + V3），已通过 \`apksigner verify\` 校验
+          - **APK 文件**：\`${RELEASE_APK}\`
+          - **APK SHA-256**：\`${APK_SHA256}\`
+          - **证书 SHA-256 指纹**：\`${CERT_SHA256}\`
+          - **构建来源**：GitHub Actions \`#${GITHUB_RUN_ID}\`（提交 \`${SHORT_SHA}\`）
+
+          ### 主要修复内容（v1.5.1）
+          - **刘海屏 / 系统栏视口同步**：悬浮层启用 \`LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS\`（API 28-29 为 \`SHORT_EDGES\`）与 \`fitInsetsTypes = 0\`，并通过 \`updateViewport\` 实时同步真实视口坐标。
+          - **横竖屏尺寸同步**：优先使用 \`display.getRealSize()\` 获取实时旋转尺寸，并监听布局变化自动同步与延迟 250ms 二次同步。
+          - **\`evdev\` 分段解析与按键归一化**：按 \`KEY\` / \`REL\` / \`ABS\` 分段解析避免键盘被误判为触摸屏丢弃；补全 \`BTN_DPAD_*\`、手柄 \`KEY_BACK\` 及旧式 HID 手柄按键码映射；统一数字/模拟扳机状态避免 \`LT/RT\` 互相抵消。
+          - **触摸注入兼容性加固**：补充非零 \`touchMajor/touchMinor/toolMajor/toolMinor\`（\`16f\`），时间戳严格单调递增，\`displayId >= 0\` 显式调用 \`setDisplayId\`。
+          - **按键与坐标诊断**：悬浮工具栏新增「按键诊断」弹窗，主界面同步显示最近按键诊断信息。
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$RELEASE_APK" --clobber
+            gh release edit "$TAG" --title "TouchPadMapper ${TAG}" --notes-file "$NOTES_FILE" --prerelease=false --draft=false
+          else
+            gh release create "$TAG" "$RELEASE_APK" --target "$GITHUB_SHA" --title "TouchPadMapper ${TAG}" --notes-file "$NOTES_FILE"
+          fi
